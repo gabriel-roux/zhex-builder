@@ -13,6 +13,9 @@ import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { ProjectStatus, ProjectStatusEnum } from '../../../domain/value-objects/project-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
+import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateIntegrationRequestDto, GenerateIntegrationResponseDto } from '../../../domain/dtos/generate-integration.dto';
 
 export interface GenerateIntegrationRequest extends GenerateIntegrationRequestDto {}
@@ -30,6 +33,8 @@ export class GenerateIntegrationUseCase {
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly hektorPrompts: HektorPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   async execute(request: GenerateIntegrationRequest): Promise<GenerateIntegrationResponse> {
@@ -76,16 +81,45 @@ export class GenerateIntegrationUseCase {
         throw new Error(`Erro ao parsear engineering-plan.json: ${parseError.message}`);
       }
 
-      // 5. Validar que todas as fases anteriores foram concluídas
+      // 5. Validar que todas as fases anteriores foram concluídas (ou puladas, se aplicável)
       const activeSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
       if (!activeSnapshot) {
         throw new Error('Snapshot ativo não encontrado.');
       }
 
       const agentState = activeSnapshot.agentState || {};
-      if (!agentState.phase1Completed || !agentState.phase2Completed || !agentState.phase3Completed || !agentState.phase4Completed) {
-        throw new Error('Fases anteriores não foram concluídas. Complete todas as fases antes de executar a integração.');
+      
+      // Phase 1 (Root Structure) - sempre deve estar completa (base do projeto)
+      if (!agentState.phase1Completed) {
+        throw new Error('Phase 1 (Root Structure) não foi concluída. Complete a Phase 1 antes de executar a integração.');
       }
+
+      // Phase 2 (Backend) - pode estar completa OU pulada (frontend-only projects)
+      const phase2Valid = agentState.phase2Completed || agentState.phase2Skipped;
+      if (!phase2Valid) {
+        throw new Error('Phase 2 (Backend) não foi concluída nem pulada. Complete ou pule a Phase 2 antes de executar a integração.');
+      }
+
+      // Phase 3 (Frontend) - pode estar completa OU pulada (backend-only projects)
+      const phase3Valid = agentState.phase3Completed || agentState.phase3Skipped;
+      if (!phase3Valid) {
+        throw new Error('Phase 3 (Frontend) não foi concluída nem pulada. Complete ou pule a Phase 3 antes de executar a integração.');
+      }
+
+      // Phase 4 (UI/Design System) - pode estar completa OU pulada (se não houver necessidade de UI)
+      const phase4Valid = agentState.phase4Completed || agentState.phase4Skipped;
+      if (!phase4Valid) {
+        throw new Error('Phase 4 (UI/Design System) não foi concluída nem pulada. Complete ou pule a Phase 4 antes de executar a integração.');
+      }
+
+      // Log do status de cada fase
+      const phase2Status = agentState.phase2Skipped ? '⏭️ (skipped)' : agentState.phase2Completed ? '✅' : '❌';
+      const phase3Status = agentState.phase3Skipped ? '⏭️ (skipped)' : agentState.phase3Completed ? '✅' : '❌';
+      const phase4Status = agentState.phase4Skipped ? '⏭️ (skipped)' : agentState.phase4Completed ? '✅' : '❌';
+      
+      this.logger.log(
+        `Phases validated: Phase 1 ✅, Phase 2 ${phase2Status}, Phase 3 ${phase3Status}, Phase 4 ${phase4Status}`,
+      );
 
       // 6. Buscar arquivos existentes para contexto
       const existingFiles = await this.fileRepository.findByProjectId(request.projectId);
@@ -96,9 +130,13 @@ export class GenerateIntegrationUseCase {
 
       // 7. Preparar para gerar arquivos
       // Sonnet 4.5 para código
+      // Universal prompt + personalidades (XYRON para backend, HEKTOR para frontend) + prompts específicos
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
-      const systemPrompt = this.xyronPrompts.buildIntegrationSystemPrompt(
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
+      const hektorPersonality = this.hektorPrompts.buildHektorPersonalityPrompt();
+      const integrationSystemPrompt = this.xyronPrompts.buildIntegrationSystemPrompt(
         project.name,
         project.stackType,
         project.framework || 'nestjs',
@@ -133,9 +171,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 2000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -143,7 +186,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             dockerfileBackendPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -162,7 +205,7 @@ export class GenerateIntegrationUseCase {
       try {
         const dockerfileFrontendPath = 'frontend/Dockerfile';
         if (!existingFilePaths.includes(dockerfileFrontendPath)) {
-          const prompt = this.xyronPrompts.buildDockerfileFrontendPrompt(
+          const prompt = this.hektorPrompts.buildDockerfileFrontendPrompt(
             dockerfileFrontendPath,
             project.name,
             'nextjs',
@@ -170,9 +213,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 2000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -180,7 +228,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             dockerfileFrontendPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -209,9 +257,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 2500,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -219,7 +272,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             dockerComposePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -247,9 +300,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 1500,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -257,7 +315,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             envExamplePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -295,9 +353,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 2000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -305,7 +368,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             middlewarePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -329,16 +392,21 @@ export class GenerateIntegrationUseCase {
       try {
         const frontendMiddlewarePath = 'src/middleware.ts';
         if (!existingFilePaths.includes(frontendMiddlewarePath)) {
-          const prompt = this.xyronPrompts.buildFrontendMiddlewarePrompt(
+          const prompt = this.hektorPrompts.buildFrontendMiddlewarePrompt(
             frontendMiddlewarePath,
             project.name,
           );
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 2000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -346,7 +414,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             frontendMiddlewarePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -370,7 +438,7 @@ export class GenerateIntegrationUseCase {
       try {
         const apiClientPath = 'src/lib/api.ts';
         if (!existingFilePaths.includes(apiClientPath)) {
-          const prompt = this.xyronPrompts.buildAPIClientPrompt(
+          const prompt = this.hektorPrompts.buildAPIClientPrompt(
             apiClientPath,
             project.name,
             backendEndpoints,
@@ -379,8 +447,13 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 5000,
+            model,
             temperature: 0.2,
           });
 
@@ -389,7 +462,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             apiClientPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -409,7 +482,7 @@ export class GenerateIntegrationUseCase {
       try {
         const mockRuntimePath = 'src/mock/runtime.ts';
         if (!existingFilePaths.includes(mockRuntimePath)) {
-          const prompt = this.xyronPrompts.buildMockRuntimePrompt(
+          const prompt = this.hektorPrompts.buildMockRuntimePrompt(
             mockRuntimePath,
             project.name,
             backendEndpoints,
@@ -417,9 +490,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 4000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -427,7 +505,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             mockRuntimePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -458,9 +536,14 @@ export class GenerateIntegrationUseCase {
 
             const aiResponse = await aiAdapter.generateText({
               prompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: xyronPersonality },
+                { role: 'system', content: integrationSystemPrompt },
+              ],
               maxTokens: 1500,
               temperature: 0.2,
+              model,
             });
 
             totalTokensUsed += aiResponse.tokensUsed;
@@ -468,7 +551,7 @@ export class GenerateIntegrationUseCase {
             const file = BuilderFile.create(
               request.projectId,
               healthTestPath,
-              aiResponse.content.trim(),
+              cleanMarkdownFences(aiResponse.content),
               AgentTypeEnum.CODE,
               true,
             );
@@ -496,7 +579,7 @@ export class GenerateIntegrationUseCase {
             continue;
           }
 
-          const prompt = this.xyronPrompts.buildFrontendSmokeTestPrompt(
+          const prompt = this.hektorPrompts.buildFrontendSmokeTestPrompt(
             testPath,
             componentName,
             project.name,
@@ -504,9 +587,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 1500,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -514,7 +602,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             testPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -543,9 +631,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 3000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -553,7 +646,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             cliPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -599,9 +692,14 @@ export class GenerateIntegrationUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: integrationSystemPrompt },
+            ],
             maxTokens: 4000,
             temperature: 0.3,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -609,7 +707,7 @@ export class GenerateIntegrationUseCase {
           const file = BuilderFile.create(
             request.projectId,
             docPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -867,6 +965,12 @@ export class GenerateIntegrationUseCase {
         const isLast = i === parts.length - 1;
 
         if (isLast) {
+          // É um arquivo
+          if (current[part] && current[part].type === 'directory') {
+            this.logger.warn(
+              `Conflict: path ${file.path} conflicts with existing directory. Overwriting.`,
+            );
+          }
           current[part] = {
             type: 'file',
             path: file.path,
@@ -878,11 +982,24 @@ export class GenerateIntegrationUseCase {
             createdAt: file.createdAt.toISOString(),
           };
         } else {
+          // É um diretório
           if (!current[part]) {
             current[part] = {
               type: 'directory',
               children: {},
             };
+          } else if (current[part].type !== 'directory') {
+            this.logger.warn(
+              `Conflict: directory ${part} conflicts with existing file. Creating directory structure.`,
+            );
+            current[part] = {
+              type: 'directory',
+              children: {},
+            };
+          }
+          // Garantir que children existe
+          if (!current[part].children) {
+            current[part].children = {};
           }
           current = current[part].children;
         }

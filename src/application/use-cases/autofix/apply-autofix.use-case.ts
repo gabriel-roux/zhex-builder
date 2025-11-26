@@ -14,6 +14,7 @@ import { AutoFixApplyStatusEnum } from '../../../domain/value-objects/auto-fix-a
 import { AgentTypeEnum } from '../../../domain/value-objects/agent-type';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { DiffApplier } from '../../../shared/utils/diff-applier';
 import { PhysicalBuildUseCase } from '../physical-build/physical-build.use-case';
 import { StartPreviewUseCase } from '../preview/start-preview.use-case';
@@ -36,6 +37,7 @@ export class ApplyAutoFixUseCase {
     private readonly contextRepository: IBuilderContextRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     private readonly physicalBuildUseCase: PhysicalBuildUseCase,
     private readonly startPreviewUseCase: StartPreviewUseCase,
   ) {}
@@ -85,8 +87,12 @@ export class ApplyAutoFixUseCase {
       const maxAttempts = request.maxAttempts || 3;
 
       // Sonnet 4.5 para autofix
+      // Universal prompt + personalidade XYRON + prompt específico da fase
       const aiAdapter = this.aiAdapterFactory.createAutoFixAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('AUTOFIX');
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
+      const autofixSystemPrompt = this.xyronPrompts.buildAutoFixSystemPrompt();
 
       for (const fix of pendingFixes) {
         try {
@@ -135,9 +141,14 @@ export class ApplyAutoFixUseCase {
 
                 const patchResponse = await aiAdapter.generateText({
                   prompt: patchPrompt,
-                  systemPrompt: 'Você é o AutoFixAgent, especialista em aplicar patches.',
+                  systemPrompt: universalSystemPrompt,
+                  conversationHistory: [
+                    { role: 'system', content: xyronPersonality },
+                    { role: 'system', content: autofixSystemPrompt },
+                  ],
                   maxTokens: 8000,
                   temperature: 0.1,
+                  model,
                 });
 
                 // Extrair código do response
@@ -166,9 +177,14 @@ export class ApplyAutoFixUseCase {
 
               const regenerateResponse = await aiAdapter.generateText({
                 prompt: regeneratePrompt,
-                systemPrompt: 'Você é o AutoFixAgent, especialista em regenerar arquivos.',
+                systemPrompt: universalSystemPrompt,
+                conversationHistory: [
+                  { role: 'system', content: xyronPersonality },
+                  { role: 'system', content: autofixSystemPrompt },
+                ],
                 maxTokens: 8000,
                 temperature: 0.2,
+                model,
               });
 
               // Extrair código do response

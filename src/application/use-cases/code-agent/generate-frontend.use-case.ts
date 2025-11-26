@@ -11,7 +11,9 @@ import { BuilderSnapshot } from '../../../domain/entities/builder-snapshot';
 import { AgentTypeEnum } from '../../../domain/value-objects/agent-type';
 import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
-import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
+import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateFrontendRequestDto, GenerateFrontendResponseDto } from '../../../domain/dtos/generate-frontend.dto';
 import { GenerateUIUseCase } from './generate-ui.use-case';
 
@@ -29,7 +31,8 @@ export class GenerateFrontendUseCase {
     private readonly snapshotRepository: IBuilderSnapshotRepository,
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
-    private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly hektorPrompts: HektorPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     private readonly generateUIUseCase: GenerateUIUseCase,
   ) {}
 
@@ -86,14 +89,91 @@ export class GenerateFrontendUseCase {
       const hasUIComponents = engineeringPlan.uiComponents && engineeringPlan.uiComponents.length > 0;
 
       if (!hasFrontendPages && !hasUIComponents) {
-        this.logger.warn('Nenhuma página ou componente frontend para gerar.');
+        this.logger.warn('Nenhuma página ou componente frontend para gerar. Pulando Phase 3 (Frontend) e indo direto para Phase 4 (UI)...');
+        
+        // Buscar snapshot ativo atual
+        const activeSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
+        if (!activeSnapshot) {
+          throw new Error('Snapshot ativo não encontrado.');
+        }
+
+        // Buscar todos os arquivos existentes
+        const allFiles = await this.fileRepository.findByProjectId(request.projectId);
+        const fileTree = this.buildFileTree(allFiles);
+        const totalLinesOfCode = allFiles.reduce((sum, file) => sum + file.linesOfCode, 0);
+
+        // Atualizar snapshot para indicar que frontend foi pulado
+        const updatedSnapshot = BuilderSnapshot.create(
+          request.projectId,
+          'Frontend Skipped - Backend Only',
+          '2.3.3',
+          fileTree,
+          AgentTypeEnum.CODE.toString(),
+          'Projeto backend-only. Frontend pulado.',
+          activeSnapshot.context || {},
+          {
+            ...(activeSnapshot.agentState || {}),
+            phase3Skipped: true,
+            phase3Completed: false,
+            phase3PagesCount: 0,
+            phase3ComponentsCount: 0,
+            phase3FilesCount: 0,
+            phase3SkippedAt: new Date().toISOString(),
+          },
+          allFiles.length,
+          totalLinesOfCode,
+          context.tokensUsed,
+        );
+
+        // Desativar snapshot anterior
+        activeSnapshot.deactivate();
+        await this.snapshotRepository.update(activeSnapshot);
+
+        // Salvar novo snapshot
+        const savedSnapshot = await this.snapshotRepository.save(updatedSnapshot);
+        savedSnapshot.activate();
+        await this.snapshotRepository.update(savedSnapshot);
+
+        this.logger.log(`Snapshot updated: ${savedSnapshot.id} (${savedSnapshot.version})`);
+
+        // Atualizar project.progress = 80% (mesmo sem frontend, avançamos para UI)
+        project.progress = 80;
+        await this.projectRepository.update(project);
+        this.logger.log(`Project progress updated to 80%: ${project.id}`);
+
+        // Chamar automaticamente o GenerateUIUseCase para iniciar fase 4
+        this.logger.log('Calling GenerateUIUseCase to begin Phase 4 (UI/Design System)...');
+        const uiResult = await this.generateUIUseCase.execute({
+          projectId: request.projectId,
+          codeRunId: codeRun.id,
+        });
+
+        if (!uiResult.success) {
+          this.logger.error(`GenerateUIUseCase failed: ${uiResult.error}`);
+          throw new Error(`Erro ao gerar Design System: ${uiResult.error}`);
+        }
+
+        this.logger.log(
+          `Phase 4 (UI/Design System) completed: ${uiResult.primitives?.length || 0} primitives, ${uiResult.components?.length || 0} components generated`,
+        );
+
         return {
           success: true,
           pages: [],
           components: [],
           hooks: [],
           providers: [],
-          message: 'Nenhum arquivo frontend para gerar.',
+          snapshot: {
+            id: savedSnapshot.id,
+            version: savedSnapshot.version,
+            filesCount: savedSnapshot.filesCount,
+            linesOfCode: savedSnapshot.linesOfCode,
+          },
+          project: {
+            id: project.id,
+            progress: project.progress,
+          },
+          message: 'Frontend pulado (projeto backend-only). Design System gerado com sucesso.',
         };
       }
 
@@ -124,7 +204,10 @@ export class GenerateFrontendUseCase {
       // Sonnet 4.5 para código
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
-      const systemPrompt = this.xyronPrompts.buildFrontendSystemPrompt(
+      // Universal prompt + personalidade HEKTOR + prompt específico da fase
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const hektorPersonality = this.hektorPrompts.buildHektorPersonalityPrompt();
+      const phaseSystemPrompt = this.hektorPrompts.buildFrontendSystemPrompt(
         project.name,
         project.stackType,
         project.framework || 'nextjs',
@@ -158,7 +241,7 @@ export class GenerateFrontendUseCase {
             this.logger.log(`Generating page: ${pagePath} (route: ${route})`);
 
             // Gerar página principal
-            const pagePrompt = this.xyronPrompts.buildFrontendPagePrompt(
+            const pagePrompt = this.hektorPrompts.buildFrontendPagePrompt(
               pagePath,
               route,
               description,
@@ -170,7 +253,11 @@ export class GenerateFrontendUseCase {
 
             const aiResponse = await aiAdapter.generateText({
               prompt: pagePrompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: hektorPersonality },
+                { role: 'system', content: phaseSystemPrompt },
+              ],
               maxTokens: 5000,
               temperature: 0.2,
               model, // Claude Sonnet 4.5 para código
@@ -179,11 +266,14 @@ export class GenerateFrontendUseCase {
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`Page ${pagePath} generated (tokens: ${aiResponse.tokensUsed})`);
 
+            // Limpar markdown fences do conteúdo gerado
+            const cleanedContent = cleanMarkdownFences(aiResponse.content);
+
             // Criar BuilderFile para a página
             const pageFile = BuilderFile.create(
               request.projectId,
               pagePath,
-              aiResponse.content.trim(),
+              cleanedContent,
               AgentTypeEnum.CODE,
               true,
             );
@@ -204,16 +294,23 @@ Retorne APENAS o código, sem markdown.`;
 
               const loadingResponse = await aiAdapter.generateText({
                 prompt: loadingPrompt,
-                systemPrompt,
+                systemPrompt: universalSystemPrompt,
+                conversationHistory: [
+                  { role: 'system', content: hektorPersonality },
+                  { role: 'system', content: phaseSystemPrompt },
+                ],
                 maxTokens: 1000,
                 temperature: 0.2,
                 model, // Claude Sonnet 4.5 para código
               });
 
+              // Limpar markdown fences
+              const cleanedLoadingContent = cleanMarkdownFences(loadingResponse.content);
+
               const loadingFile = BuilderFile.create(
                 request.projectId,
                 loadingPath,
-                loadingResponse.content.trim(),
+                cleanedLoadingContent,
                 AgentTypeEnum.CODE,
                 true,
               );
@@ -234,16 +331,23 @@ Retorne APENAS o código, sem markdown.`;
 
               const errorResponse = await aiAdapter.generateText({
                 prompt: errorPrompt,
-                systemPrompt,
+                systemPrompt: universalSystemPrompt,
+                conversationHistory: [
+                  { role: 'system', content: hektorPersonality },
+                  { role: 'system', content: phaseSystemPrompt },
+                ],
                 maxTokens: 1000,
                 temperature: 0.2,
                 model, // Claude Sonnet 4.5 para código
               });
 
+              // Limpar markdown fences
+              const cleanedErrorContent = cleanMarkdownFences(errorResponse.content);
+
               const errorFile = BuilderFile.create(
                 request.projectId,
                 errorPath,
-                errorResponse.content.trim(),
+                cleanedErrorContent,
                 AgentTypeEnum.CODE,
                 true,
               );
@@ -286,7 +390,7 @@ Retorne APENAS o código, sem markdown.`;
           try {
             this.logger.log(`Generating component: ${componentName} (${componentPath})`);
 
-            const componentPrompt = this.xyronPrompts.buildFrontendComponentPrompt(
+            const componentPrompt = this.hektorPrompts.buildFrontendComponentPrompt(
               componentPath,
               componentName,
               description,
@@ -297,7 +401,11 @@ Retorne APENAS o código, sem markdown.`;
 
             const aiResponse = await aiAdapter.generateText({
               prompt: componentPrompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: hektorPersonality },
+                { role: 'system', content: phaseSystemPrompt },
+              ],
               maxTokens: 4000,
               temperature: 0.2,
               model, // Claude Sonnet 4.5 para código
@@ -306,10 +414,14 @@ Retorne APENAS o código, sem markdown.`;
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`Component ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
 
+            // Limpar markdown fences
+            const { cleanMarkdownFences } = await import('../../../shared/utils/code-content-cleaner');
+            const cleanedComponentContent = cleanMarkdownFences(aiResponse.content);
+
             const componentFile = BuilderFile.create(
               request.projectId,
               componentPath,
-              aiResponse.content.trim(),
+              cleanedComponentContent,
               AgentTypeEnum.CODE,
               true,
             );
@@ -346,7 +458,7 @@ Retorne APENAS o código, sem markdown.`;
               continue; // Já existe
             }
 
-            const hookPrompt = this.xyronPrompts.buildFrontendHookPrompt(
+            const hookPrompt = this.hektorPrompts.buildFrontendHookPrompt(
               hookPath,
               hookName,
               `Hook para buscar dados da rota ${route}`,
@@ -357,7 +469,11 @@ Retorne APENAS o código, sem markdown.`;
 
             const aiResponse = await aiAdapter.generateText({
               prompt: hookPrompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: hektorPersonality },
+                { role: 'system', content: phaseSystemPrompt },
+              ],
               maxTokens: 2000,
               temperature: 0.2,
               model, // Claude Sonnet 4.5 para código
@@ -365,10 +481,13 @@ Retorne APENAS o código, sem markdown.`;
 
             totalTokensUsed += aiResponse.tokensUsed;
 
+            // Limpar markdown fences
+            const cleanedHookContent = cleanMarkdownFences(aiResponse.content);
+
             const hookFile = BuilderFile.create(
               request.projectId,
               hookPath,
-              aiResponse.content.trim(),
+              cleanedHookContent,
               AgentTypeEnum.CODE,
               true,
             );
@@ -403,7 +522,7 @@ Retorne APENAS o código, sem markdown.`;
             continue; // Já existe
           }
 
-          const providerPrompt = this.xyronPrompts.buildFrontendProviderPrompt(
+          const providerPrompt = this.hektorPrompts.buildFrontendProviderPrompt(
             providerPath,
             provider.name,
             provider.description,
@@ -413,7 +532,11 @@ Retorne APENAS o código, sem markdown.`;
 
           const aiResponse = await aiAdapter.generateText({
             prompt: providerPrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 3000,
             temperature: 0.2,
             model, // Claude Sonnet 4.5 para código
@@ -642,6 +765,12 @@ Retorne APENAS o código, sem markdown.`;
         const isLast = i === parts.length - 1;
 
         if (isLast) {
+          // É um arquivo
+          if (current[part] && current[part].type === 'directory') {
+            this.logger.warn(
+              `Conflict: path ${file.path} conflicts with existing directory. Overwriting.`,
+            );
+          }
           current[part] = {
             type: 'file',
             path: file.path,
@@ -653,11 +782,24 @@ Retorne APENAS o código, sem markdown.`;
             createdAt: file.createdAt.toISOString(),
           };
         } else {
+          // É um diretório
           if (!current[part]) {
             current[part] = {
               type: 'directory',
               children: {},
             };
+          } else if (current[part].type !== 'directory') {
+            this.logger.warn(
+              `Conflict: directory ${part} conflicts with existing file. Creating directory structure.`,
+            );
+            current[part] = {
+              type: 'directory',
+              children: {},
+            };
+          }
+          // Garantir que children existe
+          if (!current[part].children) {
+            current[part].children = {};
           }
           current = current[part].children;
         }

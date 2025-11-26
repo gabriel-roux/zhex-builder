@@ -24,8 +24,8 @@ export const AGENT_MODELS = {
   },
   // Engineering: GPT-5.1 (OpenAI) - melhor para arquitetura
   ENGINEERING: {
-    provider: 'openai' as AIProvider,
-    model: 'gpt-5.1',
+    provider: 'anthropic' as AIProvider,
+    model: 'claude-sonnet-4-5-20250929',
   },
   // Coding: Claude Sonnet 4.5 (Anthropic) - mais rápido e eficiente para código
   CODING: {

@@ -40,11 +40,6 @@ export class FilePath {
     if (!path || path.length === 0) {
       return false;
     }
-    
-    // Deve começar com /
-    if (!path.startsWith('/')) {
-      return false;
-    }
 
     // Não deve conter caracteres inválidos
     const invalidChars = /[<>:"|?*\x00-\x1f]/;
@@ -53,7 +48,7 @@ export class FilePath {
     }
 
     // Não deve terminar com espaço ou ponto (exceto extensão)
-    if (path.endsWith(' ') || (path.endsWith('.') && !path.includes('/.'))) {
+    if (path.endsWith(' ') || (path.endsWith('.') && !path.includes('/.') && !path.startsWith('.'))) {
       return false;
     }
 
@@ -69,6 +64,11 @@ export class FilePath {
     
     // Remove barras duplicadas
     normalized = normalized.replace(/\/+/g, '/');
+    
+    // Garante que começa com / (adiciona se não tiver)
+    if (!normalized.startsWith('/')) {
+      normalized = '/' + normalized;
+    }
     
     // Garante que termina sem barra (exceto se for root)
     if (normalized.length > 1 && normalized.endsWith('/')) {

@@ -9,10 +9,15 @@ import { IBuilderAgentRunRepository } from '../../application/repositories/build
 import { IBuilderSnapshotRepository } from '../../application/repositories/builder-snapshot.repository.interface';
 import { AIAdapterFactory } from '../../application/factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../application/providers/xyron-prompts.provider';
+import { HektorPromptsProvider } from '../../application/providers/hektor-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../application/providers/shared-universal-prompts.provider';
 import { CodeAgentStartUseCase } from '../../application/use-cases/code-agent/code-agent-start.use-case';
 import { GenerateRootStructureUseCase } from '../../application/use-cases/code-agent/generate-root-structure.use-case';
 import { IBuilderFileRepository } from '../../application/repositories/builder-file.repository.interface';
 import { GenerateBackendUseCase } from '../../application/use-cases/code-agent/generate-backend.use-case';
+import { GenerateFrontendUseCase } from '../../application/use-cases/code-agent/generate-frontend.use-case';
+import { GenerateUIUseCase } from '../../application/use-cases/code-agent/generate-ui.use-case';
+import { GenerateIntegrationUseCase } from '../../application/use-cases/code-agent/generate-integration.use-case';
 
 /**
  * Event Listeners para o Builder
@@ -31,6 +36,8 @@ export class BuilderEventListeners implements OnModuleInit {
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly hektorPrompts: HektorPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   onModuleInit() {
@@ -81,7 +88,47 @@ export class BuilderEventListeners implements OnModuleInit {
         return;
       }
 
-      // Instanciar use cases necessários
+      // Instanciar use cases necessários na ordem correta
+      // 1. GenerateIntegrationUseCase (não depende de outros)
+      const generateIntegrationUseCase = new GenerateIntegrationUseCase(
+        this.projectRepository,
+        this.contextRepository,
+        this.agentRunRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        this.aiAdapterFactory,
+        this.xyronPrompts,
+        this.hektorPrompts,
+        this.sharedUniversalPrompts,
+      );
+
+      // 2. GenerateUIUseCase (depende de GenerateIntegrationUseCase)
+      const generateUIUseCase = new GenerateUIUseCase(
+        this.projectRepository,
+        this.contextRepository,
+        this.agentRunRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        this.aiAdapterFactory,
+        this.hektorPrompts,
+        this.sharedUniversalPrompts,
+        generateIntegrationUseCase,
+      );
+
+      // 3. GenerateFrontendUseCase (depende de GenerateUIUseCase)
+      const generateFrontendUseCase = new GenerateFrontendUseCase(
+        this.projectRepository,
+        this.contextRepository,
+        this.agentRunRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        this.aiAdapterFactory,
+        this.hektorPrompts,
+        this.sharedUniversalPrompts,
+        generateUIUseCase,
+      );
+
+      // 4. GenerateBackendUseCase (depende de GenerateFrontendUseCase)
       const generateBackendUseCase = new GenerateBackendUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -90,7 +137,8 @@ export class BuilderEventListeners implements OnModuleInit {
         this.fileRepository,
         this.aiAdapterFactory,
         this.xyronPrompts,
-        null as any,
+        this.sharedUniversalPrompts,
+        generateFrontendUseCase,
       );
 
       const generateRootStructureUseCase = new GenerateRootStructureUseCase(
@@ -101,6 +149,7 @@ export class BuilderEventListeners implements OnModuleInit {
         this.fileRepository,
         this.aiAdapterFactory,
         this.xyronPrompts,
+        this.sharedUniversalPrompts,
         generateBackendUseCase,
       );
 

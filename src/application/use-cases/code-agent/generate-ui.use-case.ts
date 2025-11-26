@@ -11,7 +11,9 @@ import { BuilderSnapshot } from '../../../domain/entities/builder-snapshot';
 import { AgentTypeEnum } from '../../../domain/value-objects/agent-type';
 import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
-import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
+import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateUIRequestDto, GenerateUIResponseDto } from '../../../domain/dtos/generate-ui.dto';
 import { GenerateIntegrationUseCase } from './generate-integration.use-case';
 
@@ -29,7 +31,8 @@ export class GenerateUIUseCase {
     private readonly snapshotRepository: IBuilderSnapshotRepository,
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
-    private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly hektorPrompts: HektorPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     private readonly generateIntegrationUseCase: GenerateIntegrationUseCase,
   ) {}
 
@@ -95,9 +98,12 @@ export class GenerateUIUseCase {
 
       // 8. Preparar para gerar arquivos
       // Sonnet 4.5 para código
+      // Universal prompt + personalidade HEKTOR + prompt específico da fase
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
-      const systemPrompt = this.xyronPrompts.buildUISystemPrompt(
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const hektorPersonality = this.hektorPrompts.buildHektorPersonalityPrompt();
+      const phaseSystemPrompt = this.hektorPrompts.buildUISystemPrompt(
         project.name,
         project.stackType,
         project.framework || 'nextjs',
@@ -130,7 +136,7 @@ export class GenerateUIUseCase {
             continue;
           }
 
-          const tokenPrompt = this.xyronPrompts.buildUITokensPrompt(
+          const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
             tokenPath,
             tokenType,
             project.name,
@@ -139,9 +145,14 @@ export class GenerateUIUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: tokenPrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 3000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -149,7 +160,7 @@ export class GenerateUIUseCase {
           const tokenFile = BuilderFile.create(
             request.projectId,
             tokenPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -169,7 +180,7 @@ export class GenerateUIUseCase {
       try {
         const themePath = 'src/ui/theme/theme-provider.tsx';
         if (!existingFilePaths.includes(themePath)) {
-          const themePrompt = this.xyronPrompts.buildUIThemePrompt(
+          const themePrompt = this.hektorPrompts.buildUIThemePrompt(
             themePath,
             project.name,
             engineeringPlan,
@@ -177,9 +188,14 @@ export class GenerateUIUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: themePrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 4000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -187,7 +203,7 @@ export class GenerateUIUseCase {
           const themeFile = BuilderFile.create(
             request.projectId,
             themePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -222,7 +238,7 @@ export class GenerateUIUseCase {
             continue;
           }
 
-          const primitivePrompt = this.xyronPrompts.buildUIPrimitivePrompt(
+          const primitivePrompt = this.hektorPrompts.buildUIPrimitivePrompt(
             primitivePath,
             primitive.name,
             primitive.description,
@@ -232,9 +248,14 @@ export class GenerateUIUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: primitivePrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 4000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -242,7 +263,7 @@ export class GenerateUIUseCase {
           const primitiveFile = BuilderFile.create(
             request.projectId,
             primitivePath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -281,7 +302,7 @@ export class GenerateUIUseCase {
               continue;
             }
 
-            const componentPrompt = this.xyronPrompts.buildUIComponentPrompt(
+            const componentPrompt = this.hektorPrompts.buildUIComponentPrompt(
               componentPath,
               componentName,
               description,
@@ -292,9 +313,14 @@ export class GenerateUIUseCase {
 
             const aiResponse = await aiAdapter.generateText({
               prompt: componentPrompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: hektorPersonality },
+                { role: 'system', content: phaseSystemPrompt },
+              ],
               maxTokens: 5000,
               temperature: 0.2,
+              model,
             });
 
             totalTokensUsed += aiResponse.tokensUsed;
@@ -302,7 +328,7 @@ export class GenerateUIUseCase {
             const componentFile = BuilderFile.create(
               request.projectId,
               componentPath,
-              aiResponse.content.trim(),
+              cleanMarkdownFences(aiResponse.content),
               AgentTypeEnum.CODE,
               true,
             );
@@ -339,7 +365,7 @@ export class GenerateUIUseCase {
             continue;
           }
 
-          const layoutPrompt = this.xyronPrompts.buildUILayoutPrompt(
+          const layoutPrompt = this.hektorPrompts.buildUILayoutPrompt(
             layoutPath,
             layout.name,
             layout.description,
@@ -349,9 +375,14 @@ export class GenerateUIUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: layoutPrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 3000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -359,7 +390,7 @@ export class GenerateUIUseCase {
           const layoutFile = BuilderFile.create(
             request.projectId,
             layoutPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -393,7 +424,7 @@ export class GenerateUIUseCase {
             continue;
           }
 
-          const animationPrompt = this.xyronPrompts.buildUIAnimationPrompt(
+          const animationPrompt = this.hektorPrompts.buildUIAnimationPrompt(
             animationPath,
             animation.name,
             animation.description,
@@ -402,9 +433,14 @@ export class GenerateUIUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: animationPrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: hektorPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 2000,
             temperature: 0.2,
+            model,
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -412,7 +448,7 @@ export class GenerateUIUseCase {
           const animationFile = BuilderFile.create(
             request.projectId,
             animationPath,
-            aiResponse.content.trim(),
+            cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
@@ -597,6 +633,12 @@ export class GenerateUIUseCase {
         const isLast = i === parts.length - 1;
 
         if (isLast) {
+          // É um arquivo
+          if (current[part] && current[part].type === 'directory') {
+            this.logger.warn(
+              `Conflict: path ${file.path} conflicts with existing directory. Overwriting.`,
+            );
+          }
           current[part] = {
             type: 'file',
             path: file.path,
@@ -608,11 +650,24 @@ export class GenerateUIUseCase {
             createdAt: file.createdAt.toISOString(),
           };
         } else {
+          // É um diretório
           if (!current[part]) {
             current[part] = {
               type: 'directory',
               children: {},
             };
+          } else if (current[part].type !== 'directory') {
+            this.logger.warn(
+              `Conflict: directory ${part} conflicts with existing file. Creating directory structure.`,
+            );
+            current[part] = {
+              type: 'directory',
+              children: {},
+            };
+          }
+          // Garantir que children existe
+          if (!current[part].children) {
+            current[part].children = {};
           }
           current = current[part].children;
         }

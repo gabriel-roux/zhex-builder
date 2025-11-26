@@ -13,6 +13,7 @@ import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { ProjectStatusEnum } from '../../../domain/value-objects/project-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { EngineerPlanRequestDto, EngineerPlanResponseDto } from '../../../domain/dtos/engineering.dto';
 import { CodeAgentStartUseCase } from '../code-agent/code-agent-start.use-case';
 
@@ -31,6 +32,7 @@ export class EngineerPlanUseCase {
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     private readonly codeAgentStartUseCase: CodeAgentStartUseCase,
   ) {}
 
@@ -109,8 +111,9 @@ export class EngineerPlanUseCase {
       this.logger.log(`Context Binding: ${existingFilePaths.length} arquivos existentes no projeto`);
 
       // 7. Gerar engineering-plan.json usando IA - Opus 4.1 para engenharia
-      // Universal prompt separado (system-only) + prompt específico da fase
-      const universalSystemPrompt = this.xyronPrompts.buildXyronUniversalSystemPrompt();
+      // Universal prompt separado (system-only) + personalidade XYRON + prompt específico da fase
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
       const phaseSystemPrompt = this.xyronPrompts.buildEngineeringSystemPrompt(
         project.name,
         project.stackType,
@@ -138,21 +141,27 @@ export class EngineerPlanUseCase {
       const model = this.aiAdapterFactory.getModelForAgent('ENGINEERING');
 
       // Passar universal como systemPrompt separado (system-only context fixo)
-      // Passar phase-specific como mensagem de sistema no conversationHistory (para OpenAI)
-      // ou combinado com user prompt (para Anthropic que não suporta múltiplas mensagens de sistema)
+      // Passar personalidade XYRON e phase-specific como mensagens de sistema no conversationHistory
       const aiResponse = await aiAdapter.generateText({
         prompt: engineeringPrompt,
         systemPrompt: universalSystemPrompt, // Universal prompt como system-only context fixo
         conversationHistory: [
           {
             role: 'system',
+            content: xyronPersonality, // Personalidade XYRON
+          },
+          {
+            role: 'system',
             content: phaseSystemPrompt, // Phase-specific como mensagem de sistema separada
           },
         ],
-        maxTokens: 8000, // Plano de engenharia pode ser grande
+        maxTokens: 20000, // Plano de engenharia pode ser muito grande (aumentado para evitar corte)
         temperature: 0.2, // Baixa temperatura para respostas mais estruturadas
         model, // Claude Opus 4.1 para engenharia
+        timeout: 180000, // 3 minutos
       });
+
+      const maxTokensLimit = 20000; // Guardar o limite para uso em validações
 
       // 7. Parsear JSON da resposta
       let engineeringPlan: any = null;
@@ -160,17 +169,81 @@ export class EngineerPlanUseCase {
         // Extrair JSON da resposta (pode ter texto antes/depois)
         const jsonMatch = aiResponse.content.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
-          engineeringPlan = JSON.parse(jsonMatch[0]);
+          let jsonString = jsonMatch[0];
+          
+          // Tentar parsear diretamente
+          try {
+            engineeringPlan = JSON.parse(jsonString);
+          } catch (parseError) {
+            // Se falhar, tentar corrigir JSON incompleto
+            this.logger.warn(`JSON parsing failed, attempting to fix incomplete JSON...`);
+            
+            // Tentar fechar estruturas abertas
+            let openBraces = (jsonString.match(/\{/g) || []).length;
+            let closeBraces = (jsonString.match(/\}/g) || []).length;
+            let openBrackets = (jsonString.match(/\[/g) || []).length;
+            let closeBrackets = (jsonString.match(/\]/g) || []).length;
+            
+            // Fechar arrays abertos
+            while (openBrackets > closeBrackets) {
+              jsonString += ']';
+              closeBrackets++;
+            }
+            
+            // Fechar objetos abertos
+            while (openBraces > closeBraces) {
+              jsonString += '}';
+              closeBraces++;
+            }
+            
+            // Tentar parsear novamente
+            try {
+              engineeringPlan = JSON.parse(jsonString);
+              this.logger.log('Successfully fixed incomplete JSON');
+            } catch (retryError) {
+              // Se ainda falhar, logar o conteúdo para debug
+              this.logger.error(`JSON content (first 1000 chars): ${jsonString.substring(0, 1000)}`);
+              this.logger.error(`JSON content (last 1000 chars): ${jsonString.substring(Math.max(0, jsonString.length - 1000))}`);
+              this.logger.error(`JSON content length: ${jsonString.length} chars`);
+              
+              // Tentar uma última vez com uma estrutura mínima válida se o JSON estiver muito incompleto
+              if (jsonString.length < 100) {
+                throw new Error(`JSON muito curto (${jsonString.length} chars). Resposta da IA pode estar vazia ou truncada.`);
+              }
+              
+              throw new Error(`Erro ao parsear engineering-plan.json mesmo após tentativa de correção: ${retryError.message}. JSON pode estar incompleto devido a limite de tokens (usado: ${aiResponse.tokensUsed}, limite: ${maxTokensLimit}).`);
+            }
+          }
         } else {
           throw new Error('No JSON found in AI response');
         }
       } catch (parseError) {
         this.logger.error(`Error parsing engineering plan JSON: ${parseError.message}`);
+        this.logger.error(`AI Response content length: ${aiResponse.content.length} chars`);
+        this.logger.error(`AI Response content preview: ${aiResponse.content.substring(0, 500)}`);
         throw new Error(`Erro ao parsear engineering-plan.json: ${parseError.message}`);
       }
 
       // 8. Validar estrutura básica do engineering plan
       if (!engineeringPlan.rootStructure || !engineeringPlan.buildPhases) {
+        // Log detalhado para debug
+        this.logger.error(`Engineering plan structure validation failed.`);
+        this.logger.error(`Has rootStructure: ${!!engineeringPlan.rootStructure}`);
+        this.logger.error(`Has buildPhases: ${!!engineeringPlan.buildPhases}`);
+        this.logger.error(`Engineering plan keys: ${Object.keys(engineeringPlan).join(', ')}`);
+        this.logger.error(`AI Response tokens used: ${aiResponse.tokensUsed} (limit was: ${maxTokensLimit})`);
+        this.logger.error(`AI Response content length: ${aiResponse.content.length} chars`);
+        
+        // Se o JSON foi corrigido mas está incompleto, significa que foi cortado
+        if (aiResponse.tokensUsed >= maxTokensLimit) {
+          throw new Error(
+            `Engineering plan JSON foi cortado devido a limite de tokens. ` +
+            `Usado: ${aiResponse.tokensUsed} tokens, limite: ${maxTokensLimit}. ` +
+            `Campos faltando: ${!engineeringPlan.rootStructure ? 'rootStructure' : ''}${!engineeringPlan.rootStructure && !engineeringPlan.buildPhases ? ', ' : ''}${!engineeringPlan.buildPhases ? 'buildPhases' : ''}. ` +
+            `Aumente maxTokens ou simplifique o prompt.`
+          );
+        }
+        
         throw new Error('Engineering plan inválido: faltam campos obrigatórios (rootStructure, buildPhases)');
       }
 

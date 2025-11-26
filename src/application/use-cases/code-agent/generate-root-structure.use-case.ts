@@ -13,6 +13,8 @@ import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { ProjectStatusEnum } from '../../../domain/value-objects/project-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
+import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateRootStructureRequestDto, GenerateRootStructureResponseDto } from '../../../domain/dtos/generate-root-structure.dto';
 import { GenerateBackendUseCase } from './generate-backend.use-case';
 
@@ -31,6 +33,7 @@ export class GenerateRootStructureUseCase {
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     private readonly generateBackendUseCase: GenerateBackendUseCase,
   ) {}
 
@@ -104,9 +107,12 @@ export class GenerateRootStructureUseCase {
       }
 
       // 8. Preparar para gerar arquivos - Sonnet 4.5 para código
+      // Universal prompt + personalidade XYRON + prompt específico da fase
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
-      const systemPrompt = this.xyronPrompts.buildCodeGenerationSystemPrompt(
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
+      const phaseSystemPrompt = this.xyronPrompts.buildCodeGenerationSystemPrompt(
         project.name,
         project.stackType,
         project.framework,
@@ -150,7 +156,11 @@ export class GenerateRootStructureUseCase {
 
           const aiResponse = await aiAdapter.generateText({
             prompt: filePrompt,
-            systemPrompt,
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: phaseSystemPrompt },
+            ],
             maxTokens: 4000, // Ajustar conforme necessário
             temperature: 0.2, // Baixa temperatura para código mais consistente
             model, // Claude Sonnet 4.5 para código
@@ -159,11 +169,14 @@ export class GenerateRootStructureUseCase {
           totalTokensUsed += aiResponse.tokensUsed;
           this.logger.log(`File ${filePath} generated (tokens: ${aiResponse.tokensUsed})`);
 
+          // Limpar markdown fences do conteúdo gerado
+          const cleanedContent = cleanMarkdownFences(aiResponse.content);
+
           // Criar BuilderFile
           const builderFile = BuilderFile.create(
             request.projectId,
             filePath,
-            aiResponse.content.trim(),
+            cleanedContent,
             AgentTypeEnum.CODE,
             true, // isGenerated
           );
@@ -304,6 +317,13 @@ export class GenerateRootStructureUseCase {
 
         if (isLast) {
           // É um arquivo
+          // Se já existe um diretório com esse nome, isso é um erro de estrutura
+          // Mas vamos sobrescrever para evitar crash
+          if (current[part] && current[part].type === 'directory') {
+            this.logger.warn(
+              `Conflict: path ${file.path} conflicts with existing directory. Overwriting.`,
+            );
+          }
           current[part] = {
             type: 'file',
             path: file.path,
@@ -321,6 +341,19 @@ export class GenerateRootStructureUseCase {
               type: 'directory',
               children: {},
             };
+          } else if (current[part].type !== 'directory') {
+            // Se já existe um arquivo com esse nome, criar um diretório e mover o arquivo
+            this.logger.warn(
+              `Conflict: directory ${part} conflicts with existing file. Creating directory structure.`,
+            );
+            current[part] = {
+              type: 'directory',
+              children: {},
+            };
+          }
+          // Garantir que children existe
+          if (!current[part].children) {
+            current[part].children = {};
           }
           current = current[part].children;
         }

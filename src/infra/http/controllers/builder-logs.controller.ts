@@ -14,6 +14,7 @@ import { IBuilderAgentRunRepository } from '../../../application/repositories/bu
 import { AnalyzeLogsUseCase } from '../../../application/use-cases/log-agent/analyze-logs.use-case';
 import { AIAdapterFactory } from '../../../application/factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../../application/providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
 
 @Controller('builder/projects/:projectId')
 @UseGuards(JwtAuthGuard)
@@ -28,6 +29,7 @@ export class BuilderLogsController {
     private readonly agentRunRepository: IBuilderAgentRunRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   @Post('logs/analyze')
@@ -107,6 +109,7 @@ export class BuilderLogsController {
       this.autoFixRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
+      this.sharedUniversalPrompts,
     );
 
     return useCase.execute({

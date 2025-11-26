@@ -19,9 +19,9 @@ import OpenAI from 'openai';
 export class OpenAIAIAdapter extends AIAdapter {
   private readonly logger = new Logger(OpenAIAIAdapter.name);
   private readonly client: OpenAI;
-  private readonly CHUNK_SIZE_MIN = 800;
-  private readonly CHUNK_SIZE_MAX = 1200;
-  private readonly CHUNK_SIZE_DEFAULT = 1000;
+  private readonly CHUNK_SIZE_MIN = 1500;
+  private readonly CHUNK_SIZE_MAX = 6000; // Aumentado para permitir JSONs maiores
+  private readonly CHUNK_SIZE_DEFAULT = 3000; // Aumentado para engineering plans
 
   constructor(private readonly configService: ConfigService) {
     super('gpt-4o'); // Default model for OpenAI
@@ -334,6 +334,12 @@ export class OpenAIAIAdapter extends AIAdapter {
           this.logger.log(
             `Chunk ${iterations} completed: ${chunkContent.length} chars, ${chunkTokens} tokens, finish_reason: ${finishReason}`,
           );
+          
+          // Verificar se excedemos o limite total de tokens
+          if (totalTokensUsed >= maxTotalTokens) {
+            this.logger.warn(`Reached max tokens limit (${maxTotalTokens}), stopping chunked generation`);
+            break;
+          }
         } else {
           this.logger.warn(`Chunk ${iterations} returned empty content, stopping`);
           break;

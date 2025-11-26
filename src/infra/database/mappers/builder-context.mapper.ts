@@ -4,6 +4,7 @@ import { BuilderContext } from '../../../domain/entities/builder-context';
 import { AgentType } from '../../../domain/value-objects/agent-type';
 
 // Type será gerado pelo Prisma após rodar: npx prisma generate
+// Usando Partial para engineeringPlan pois pode não estar presente em registros antigos
 type PrismaBuilderContext = {
   id: string;
   projectId: string;
@@ -12,6 +13,7 @@ type PrismaBuilderContext = {
   tasks: string | null;
   summary: string | null;
   architecture: string | null;
+  engineeringPlan?: string | null; // Opcional para compatibilidade com registros antigos
   dependencies: any;
   embeddings: any;
   tokensUsed: number;
@@ -24,25 +26,27 @@ export class BuilderContextMapper {
   /**
    * Converte dados do Prisma para entidade de domínio
    */
-  static toDomain(prismaData: PrismaBuilderContext): BuilderContext {
+  static toDomain(data: PrismaBuilderContext | any): BuilderContext {
+    // Aceitar dados do Prisma mesmo que o tipo TypeScript ainda não tenha engineeringPlan
     return new BuilderContext(
       {
-        projectId: prismaData.projectId,
-        requirements: prismaData.requirements || undefined,
-        design: prismaData.design || undefined,
-        tasks: prismaData.tasks || undefined,
-        summary: prismaData.summary || undefined,
-        architecture: prismaData.architecture || undefined,
-        dependencies: prismaData.dependencies as Record<string, string[]> | undefined,
-        embeddings: prismaData.embeddings as Record<string, any> | undefined,
-        tokensUsed: prismaData.tokensUsed,
-        lastUpdateBy: prismaData.lastUpdateBy 
-          ? new AgentType(prismaData.lastUpdateBy) 
+        projectId: data.projectId,
+        requirements: data.requirements || undefined,
+        design: data.design || undefined,
+        tasks: data.tasks || undefined,
+        summary: data.summary || undefined,
+        architecture: data.architecture || undefined,
+        engineeringPlan: data.engineeringPlan || undefined, // Campo pode não estar no tipo ainda
+        dependencies: data.dependencies as Record<string, string[]> | undefined,
+        embeddings: data.embeddings as Record<string, any> | undefined,
+        tokensUsed: data.tokensUsed,
+        lastUpdateBy: data.lastUpdateBy 
+          ? new AgentType(data.lastUpdateBy) 
           : undefined,
       },
-      prismaData.id,
-      prismaData.createdAt,
-      prismaData.updatedAt
+      data.id,
+      data.createdAt,
+      data.updatedAt
     );
   }
 
@@ -57,6 +61,7 @@ export class BuilderContextMapper {
     tasks: string | null;
     summary: string | null;
     architecture: string | null;
+    engineeringPlan: string | null;
     dependencies: any | null;
     embeddings: any | null;
     tokensUsed: number;
@@ -72,6 +77,7 @@ export class BuilderContextMapper {
       tasks: domainEntity.tasks || null,
       summary: domainEntity.summary || null,
       architecture: domainEntity.architecture || null,
+      engineeringPlan: domainEntity.engineeringPlan || null,
       dependencies: domainEntity.dependencies || null,
       embeddings: domainEntity.embeddings || null,
       tokensUsed: domainEntity.tokensUsed,
@@ -91,6 +97,7 @@ export class BuilderContextMapper {
     tasks: string | null;
     summary: string | null;
     architecture: string | null;
+    engineeringPlan: string | null;
     dependencies: any | null;
     embeddings: any | null;
     tokensUsed: number;
@@ -103,6 +110,7 @@ export class BuilderContextMapper {
       tasks: domainEntity.tasks || null,
       summary: domainEntity.summary || null,
       architecture: domainEntity.architecture || null,
+      engineeringPlan: domainEntity.engineeringPlan || null,
       dependencies: domainEntity.dependencies || null,
       embeddings: domainEntity.embeddings || null,
       tokensUsed: domainEntity.tokensUsed,
@@ -119,6 +127,7 @@ export class BuilderContextMapper {
     tasks?: string | null;
     summary?: string | null;
     architecture?: string | null;
+    engineeringPlan?: string | null;
     dependencies?: any | null;
     embeddings?: any | null;
     tokensUsed?: number;
@@ -130,6 +139,7 @@ export class BuilderContextMapper {
       tasks: domainEntity.tasks || null,
       summary: domainEntity.summary || null,
       architecture: domainEntity.architecture || null,
+      engineeringPlan: domainEntity.engineeringPlan || null,
       dependencies: domainEntity.dependencies || null,
       embeddings: domainEntity.embeddings || null,
       tokensUsed: domainEntity.tokensUsed,

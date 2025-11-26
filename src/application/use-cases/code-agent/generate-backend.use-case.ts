@@ -1,6 +1,6 @@
 /* eslint-disable prettier/prettier */
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Inject, forwardRef } from '@nestjs/common';
 import { IBuilderProjectRepository } from '../../repositories/builder-project.repository.interface';
 import { IBuilderContextRepository } from '../../repositories/builder-context.repository.interface';
 import { IBuilderAgentRunRepository } from '../../repositories/builder-agent-run.repository.interface';
@@ -12,6 +12,8 @@ import { AgentTypeEnum } from '../../../domain/value-objects/agent-type';
 import { AgentStatusEnum } from '../../../domain/value-objects/agent-status';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
+import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateBackendRequestDto, GenerateBackendResponseDto } from '../../../domain/dtos/generate-backend.dto';
 import { GenerateFrontendUseCase } from './generate-frontend.use-case';
 
@@ -30,6 +32,8 @@ export class GenerateBackendUseCase {
     private readonly fileRepository: IBuilderFileRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    @Inject(forwardRef(() => GenerateFrontendUseCase))
     private readonly generateFrontendUseCase: GenerateFrontendUseCase,
   ) {}
 
@@ -78,12 +82,90 @@ export class GenerateBackendUseCase {
         throw new Error('Engineering plan inválido: backendModules não encontrado ou não é array');
       }
 
-      if (engineeringPlan.backendModules.length === 0) {
-        this.logger.warn('backendModules está vazio. Nenhum módulo backend será gerado.');
+      const hasBackendModules = engineeringPlan.backendModules.length > 0;
+
+      if (!hasBackendModules) {
+        this.logger.warn('backendModules está vazio. Pulando geração de backend e indo direto para frontend.');
+        
+        // Buscar snapshot ativo atual
+        const activeSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
+        if (!activeSnapshot) {
+          throw new Error('Snapshot ativo não encontrado.');
+        }
+
+        // Buscar todos os arquivos existentes
+        const allFiles = await this.fileRepository.findByProjectId(request.projectId);
+        const fileTree = this.buildFileTree(allFiles);
+        const totalLinesOfCode = allFiles.reduce((sum, file) => sum + file.linesOfCode, 0);
+
+        // Atualizar snapshot para indicar que backend foi pulado
+        const updatedSnapshot = BuilderSnapshot.create(
+          request.projectId,
+          'Backend Skipped - Frontend Only',
+          '2.3.2',
+          fileTree,
+          AgentTypeEnum.CODE.toString(),
+          'Projeto frontend-only. Backend pulado.',
+          activeSnapshot.context || {},
+          {
+            ...(activeSnapshot.agentState || {}),
+            phase2Skipped: true,
+            phase2Completed: false,
+            phase2ModulesCount: 0,
+            phase2FilesCount: 0,
+            phase2SkippedAt: new Date().toISOString(),
+          },
+          allFiles.length,
+          totalLinesOfCode,
+          context.tokensUsed,
+        );
+
+        // Desativar snapshot anterior
+        activeSnapshot.deactivate();
+        await this.snapshotRepository.update(activeSnapshot);
+
+        // Salvar novo snapshot
+        const savedSnapshot = await this.snapshotRepository.save(updatedSnapshot);
+        savedSnapshot.activate();
+        await this.snapshotRepository.update(savedSnapshot);
+
+        this.logger.log(`Snapshot updated: ${savedSnapshot.id} (${savedSnapshot.version})`);
+
+        // Atualizar project.progress = 70% (mesmo sem backend, avançamos para frontend)
+        project.progress = 70;
+        await this.projectRepository.update(project);
+        this.logger.log(`Project progress updated to 70%: ${project.id}`);
+
+        // Chamar automaticamente o GenerateFrontendUseCase para iniciar fase 3
+        this.logger.log('Calling GenerateFrontendUseCase to begin Phase 3 (Frontend Core)...');
+        const frontendResult = await this.generateFrontendUseCase.execute({
+          projectId: request.projectId,
+          codeRunId: codeRun.id,
+        });
+
+        if (!frontendResult.success) {
+          this.logger.error(`GenerateFrontendUseCase failed: ${frontendResult.error}`);
+          throw new Error(`Erro ao gerar frontend: ${frontendResult.error}`);
+        }
+
+        this.logger.log(
+          `Phase 3 (Frontend Core) completed: ${frontendResult.pages?.length || 0} pages, ${frontendResult.components?.length || 0} components generated`,
+        );
+
         return {
           success: true,
           modules: [],
-          message: 'Nenhum módulo backend para gerar.',
+          snapshot: {
+            id: savedSnapshot.id,
+            version: savedSnapshot.version,
+            filesCount: savedSnapshot.filesCount,
+            linesOfCode: savedSnapshot.linesOfCode,
+          },
+          project: {
+            id: project.id,
+            progress: project.progress,
+          },
+          message: 'Backend pulado (projeto frontend-only). Frontend gerado com sucesso.',
         };
       }
 
@@ -109,9 +191,12 @@ export class GenerateBackendUseCase {
 
       // 9. Preparar para gerar arquivos
       // Sonnet 4.5 para código
+      // Universal prompt + personalidade XYRON + prompt específico da fase
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
-      const systemPrompt = this.xyronPrompts.buildBackendSystemPrompt(
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
+      const phaseSystemPrompt = this.xyronPrompts.buildBackendSystemPrompt(
         project.name,
         project.stackType,
         project.framework || 'nestjs',
@@ -168,7 +253,11 @@ export class GenerateBackendUseCase {
 
             const aiResponse = await aiAdapter.generateText({
               prompt: filePrompt,
-              systemPrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory: [
+                { role: 'system', content: xyronPersonality },
+                { role: 'system', content: phaseSystemPrompt },
+              ],
               maxTokens: 6000, // Backend files podem ser maiores
               model, // Claude Sonnet 4.5 para código
               temperature: 0.2,
@@ -177,11 +266,14 @@ export class GenerateBackendUseCase {
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`File ${filePath} generated (tokens: ${aiResponse.tokensUsed})`);
 
+            // Limpar markdown fences do conteúdo gerado
+            const cleanedContent = cleanMarkdownFences(aiResponse.content);
+
             // Criar BuilderFile
             const builderFile = BuilderFile.create(
               request.projectId,
               filePath,
-              aiResponse.content.trim(),
+              cleanedContent,
               AgentTypeEnum.CODE,
               true,
             );
@@ -392,6 +484,14 @@ export class GenerateBackendUseCase {
         const isLast = i === parts.length - 1;
 
         if (isLast) {
+          // É um arquivo
+          // Se já existe um diretório com esse nome, isso é um erro de estrutura
+          // Mas vamos sobrescrever para evitar crash
+          if (current[part] && current[part].type === 'directory') {
+            this.logger.warn(
+              `Conflict: path ${file.path} conflicts with existing directory. Overwriting.`,
+            );
+          }
           current[part] = {
             type: 'file',
             path: file.path,
@@ -403,11 +503,25 @@ export class GenerateBackendUseCase {
             createdAt: file.createdAt.toISOString(),
           };
         } else {
+          // É um diretório
           if (!current[part]) {
             current[part] = {
               type: 'directory',
               children: {},
             };
+          } else if (current[part].type !== 'directory') {
+            // Se já existe um arquivo com esse nome, criar um diretório e mover o arquivo
+            this.logger.warn(
+              `Conflict: directory ${part} conflicts with existing file. Creating directory structure.`,
+            );
+            current[part] = {
+              type: 'directory',
+              children: {},
+            };
+          }
+          // Garantir que children existe
+          if (!current[part].children) {
+            current[part].children = {};
           }
           current = current[part].children;
         }

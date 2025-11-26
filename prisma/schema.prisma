@@ -59,9 +59,10 @@ model BuilderContext {
   tasks        String? @db.Text // tasks.md content
 
   // Context Summary
-  summary      String? @db.Text
-  architecture String? @db.Text
-  dependencies Json? // { "frontend": [...], "backend": [...] }
+  summary         String? @db.Text
+  architecture    String? @db.Text
+  engineeringPlan String? @db.Text // engineering-plan.json content
+  dependencies    Json? // { "frontend": [...], "backend": [...] }
 
   // Vector Embeddings
   embeddings Json? // Stored embeddings for semantic search
@@ -224,6 +225,7 @@ enum BuilderStackType {
 enum BuilderProjectStatus {
   PLANNING // PlannerAgent working
   DESIGNING // Architecture phase
+  CODING_PREP // Engineering plan completed, ready for coding
   CODING // CodeAgent active
   TESTING // TestAgent running
   REVIEWING // ReviewAgent checking
@@ -242,6 +244,7 @@ enum BuilderMessageRole {
 enum BuilderAgentType {
   INTERVIEWER
   PLANNER
+  ENGINEER
   TASK
   CODE
   UX

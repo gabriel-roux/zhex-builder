@@ -16,6 +16,7 @@ import { StartPreviewUseCase } from '../../../application/use-cases/preview/star
 import { AnalyzeLogsUseCase } from '../../../application/use-cases/log-agent/analyze-logs.use-case';
 import { AIAdapterFactory } from '../../../application/factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../../application/providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
 import { IBuilderContextRepository } from '../../../application/repositories/builder-context.repository.interface';
 import { IBuilderLogRepository } from '../../../application/repositories/builder-log.repository.interface';
 import { IBuilderPreviewRepository } from '../../../application/repositories/builder-preview.repository.interface';
@@ -35,6 +36,7 @@ export class BuilderAutofixController {
     private readonly previewRepository: IBuilderPreviewRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   @Post('apply')
@@ -66,6 +68,7 @@ export class BuilderAutofixController {
       this.autoFixRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
+      this.sharedUniversalPrompts,
     );
 
     const physicalBuildUseCase = new PhysicalBuildUseCase(
@@ -92,6 +95,7 @@ export class BuilderAutofixController {
       this.contextRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
+      this.sharedUniversalPrompts,
       physicalBuildUseCase,
       startPreviewUseCase,
     );

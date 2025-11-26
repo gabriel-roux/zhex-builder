@@ -19,6 +19,7 @@ import { PhysicalBuildUseCase } from '../../../application/use-cases/physical-bu
 import { AnalyzeLogsUseCase } from '../../../application/use-cases/log-agent/analyze-logs.use-case';
 import { AIAdapterFactory } from '../../../application/factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../../application/providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
 import { IBuilderFileRepository } from '../../../application/repositories/builder-file.repository.interface';
 import { IBuilderLogRepository } from '../../../application/repositories/builder-log.repository.interface';
 import { IBuilderErrorRepository } from '../../../application/repositories/builder-error.repository.interface';
@@ -43,6 +44,7 @@ export class BuilderProjectsController {
     private readonly autoFixRepository: IBuilderAutoFixRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   @Post()
@@ -206,6 +208,7 @@ export class BuilderProjectsController {
           this.autoFixRepository,
           this.aiAdapterFactory,
           this.xyronPrompts,
+          this.sharedUniversalPrompts,
         );
 
         const physicalBuildUseCase = new PhysicalBuildUseCase(

@@ -15,11 +15,16 @@ import { ProcessMessageRequestDto, GetMessagesResponseDto } from '../../../domai
 import { AIAdapterFactory } from '../../../application/factories/ai-adapter.factory';
 import { ZhalaPromptsProvider } from '../../../application/providers/zhala-prompts.provider';
 import { XyronPromptsProvider } from '../../../application/providers/xyron-prompts.provider';
+import { HektorPromptsProvider } from '../../../application/providers/hektor-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
 import { EngineerPlanUseCase } from '../../../application/use-cases/engineering/engineer-plan.use-case';
 import { GeneratePlanUseCase } from '../../../application/use-cases/planning/generate-plan.use-case';
 import { CodeAgentStartUseCase } from '../../../application/use-cases/code-agent/code-agent-start.use-case';
 import { GenerateRootStructureUseCase } from '../../../application/use-cases/code-agent/generate-root-structure.use-case';
 import { GenerateBackendUseCase } from '../../../application/use-cases/code-agent/generate-backend.use-case';
+import { GenerateFrontendUseCase } from '../../../application/use-cases/code-agent/generate-frontend.use-case';
+import { GenerateUIUseCase } from '../../../application/use-cases/code-agent/generate-ui.use-case';
+import { GenerateIntegrationUseCase } from '../../../application/use-cases/code-agent/generate-integration.use-case';
 
 @Controller('builder/projects/:projectId/messages')
 @UseGuards(JwtAuthGuard)
@@ -34,6 +39,8 @@ export class BuilderMessagesController {
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly zhalaPrompts: ZhalaPromptsProvider,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly hektorPrompts: HektorPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   @Post()
@@ -60,8 +67,47 @@ export class BuilderMessagesController {
 
     // Instanciar use cases necessários para o ProcessMessageUseCase
     // Ordem: primeiro os use cases que não dependem de outros, depois os que dependem
-    // Nota: GenerateBackendUseCase precisa de GenerateFrontendUseCase, mas vamos simplificar
-    // criando apenas o necessário para o fluxo funcionar
+    
+    // 1. Criar GenerateIntegrationUseCase primeiro (não depende de outros)
+    const generateIntegrationUseCase = new GenerateIntegrationUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.hektorPrompts,
+      this.sharedUniversalPrompts,
+    );
+
+    // 2. Criar GenerateUIUseCase (depende de GenerateIntegrationUseCase)
+    const generateUIUseCase = new GenerateUIUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.aiAdapterFactory,
+      this.hektorPrompts,
+      this.sharedUniversalPrompts,
+      generateIntegrationUseCase,
+    );
+
+    // 3. Criar GenerateFrontendUseCase (depende de GenerateUIUseCase)
+    const generateFrontendUseCase = new GenerateFrontendUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.aiAdapterFactory,
+      this.hektorPrompts,
+      this.sharedUniversalPrompts,
+      generateUIUseCase,
+    );
+
+    // 4. Criar GenerateBackendUseCase (depende de GenerateFrontendUseCase)
     const generateBackendUseCase = new GenerateBackendUseCase(
       this.projectRepository,
       this.contextRepository,
@@ -70,7 +116,8 @@ export class BuilderMessagesController {
       this.fileRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
-      null as any, // GenerateFrontendUseCase será criado depois se necessário
+      this.sharedUniversalPrompts,
+      generateFrontendUseCase,
     );
 
     const generateRootStructureUseCase = new GenerateRootStructureUseCase(
@@ -81,6 +128,7 @@ export class BuilderMessagesController {
       this.fileRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
+      this.sharedUniversalPrompts,
       generateBackendUseCase,
     );
 
@@ -100,6 +148,7 @@ export class BuilderMessagesController {
       this.fileRepository,
       this.aiAdapterFactory,
       this.xyronPrompts,
+      this.sharedUniversalPrompts,
       codeAgentStartUseCase,
     );
 
@@ -120,7 +169,6 @@ export class BuilderMessagesController {
       this.snapshotRepository,
       this.aiAdapterFactory,
       this.zhalaPrompts,
-      this.xyronPrompts,
       engineerPlanUseCase,
       generatePlanUseCase,
     );

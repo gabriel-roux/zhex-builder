@@ -14,6 +14,7 @@ import { AutoFixTypeEnum } from '../../../domain/value-objects/auto-fix-type';
 import { AgentTypeEnum } from '../../../domain/value-objects/agent-type';
 import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
+import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { LogAnalysisRequestDto, LogAnalysisResponseDto } from '../../../domain/dtos/log-analysis.dto';
 
 export interface LogAnalysisRequest extends LogAnalysisRequestDto {}
@@ -31,6 +32,7 @@ export class AnalyzeLogsUseCase {
     private readonly autoFixRepository: IBuilderAutoFixRepository,
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
+    private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
   ) {}
 
   async execute(request: LogAnalysisRequest): Promise<LogAnalysisResponse> {
@@ -54,12 +56,19 @@ export class AnalyzeLogsUseCase {
       // Sonnet 4.5 para análise de logs
       const aiAdapter = this.aiAdapterFactory.createLogAnalysisAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('LOG_ANALYSIS');
+      const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
+      const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
+      const logAnalysisSystemPrompt = this.xyronPrompts.buildLogAnalysisSystemPrompt();
 
       const analysisPrompt = this.xyronPrompts.buildLogAnalysisPrompt(request.logs, project.name);
 
       const aiResponse = await aiAdapter.generateText({
         prompt: analysisPrompt,
-        systemPrompt: 'Você é o LogAgent, especialista em análise de logs de build.',
+        systemPrompt: universalSystemPrompt,
+        conversationHistory: [
+          { role: 'system', content: xyronPersonality },
+          { role: 'system', content: logAnalysisSystemPrompt },
+        ],
         maxTokens: 4000,
         temperature: 0.2,
         model, // Claude Sonnet 4.5 para análise de logs
@@ -156,9 +165,14 @@ export class AnalyzeLogsUseCase {
 
           const fixResponse = await aiAdapter.generateText({
             prompt: fixPrompt,
-            systemPrompt: 'Você é o LogAgent, especialista em gerar planos de correção automática.',
+            systemPrompt: universalSystemPrompt,
+            conversationHistory: [
+              { role: 'system', content: xyronPersonality },
+              { role: 'system', content: logAnalysisSystemPrompt },
+            ],
             maxTokens: 3000,
             temperature: 0.2,
+            model,
           });
 
           // Parsear resposta JSON

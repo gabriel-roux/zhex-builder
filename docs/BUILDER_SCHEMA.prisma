@@ -1,0 +1,271 @@
+// BUILDER PLATFORM - SCHEMA EXTENSION
+// Add to existing schema.prisma
+
+model BuilderProject {
+    id          String  @id @default(cuid())
+    name        String
+    description String?
+    prompt      String  @db.Text // Prompt inicial do usuário
+
+    // Ownership & Company
+    userId    String
+    user      User    @relation(fields: [userId], references: [id])
+    companyId String
+    company   Company @relation(fields: [companyId], references: [id])
+
+    // Project Settings
+    stackType BuilderStackType @default(FULLSTACK)
+    framework String           @default("nextjs") // nextjs, react, vue, etc
+    language  String           @default("typescript")
+
+    // Status & Lifecycle
+    status   BuilderProjectStatus @default(PLANNING)
+    progress Float                @default(0) // 0-100
+
+    // Timestamps
+    createdAt  DateTime  @default(now())
+    updatedAt  DateTime  @updatedAt
+    archivedAt DateTime?
+
+    // Relations
+    context       BuilderContext?
+    snapshots     BuilderSnapshot[]
+    conversations BuilderConversation[]
+    files         BuilderFile[]
+    agentRuns     BuilderAgentRun[]
+    logs          BuilderLog[]
+
+    @@map("builder_projects")
+}
+
+model BuilderContext {
+    id        String         @id @default(cuid())
+    projectId String         @unique
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // Requirements & Planning
+    requirements String? @db.Text // requirements.md content
+    design       String? @db.Text // design.md content
+    tasks        String? @db.Text // tasks.md content
+
+    // Context Summary
+    summary      String? @db.Text
+    architecture String? @db.Text
+    dependencies Json? // { "frontend": [...], "backend": [...] }
+
+    // Vector Embeddings
+    embeddings Json? // Stored embeddings for semantic search
+
+    // Metadata
+    tokensUsed   Int     @default(0)
+    lastUpdateBy String? // Which agent updated last
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@map("builder_contexts")
+}
+
+model BuilderSnapshot {
+    id        String         @id @default(cuid())
+    projectId String
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // Snapshot Metadata
+    name        String // "Initial Planning", "MVP Code", "UI Polish", etc
+    description String?
+    version     String // semver-like: 0.1.0, 0.2.0, etc
+
+    // Snapshot Data
+    fileTree   Json // Complete file structure + contents
+    context    Json // Context state at this snapshot
+    agentState Json // Which agents completed what
+
+    // Metrics
+    filesCount  Int @default(0)
+    linesOfCode Int @default(0)
+    tokensUsed  Int @default(0)
+
+    // Lifecycle
+    isActive  Boolean  @default(true)
+    createdAt DateTime @default(now())
+    createdBy String // Agent or user that created
+
+    @@map("builder_snapshots")
+}
+
+model BuilderConversation {
+    id        String         @id @default(cuid())
+    projectId String
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // Message Data
+    role      BuilderMessageRole // USER, AGENT, SYSTEM
+    agentType BuilderAgentType? // Which agent if role=AGENT
+    content   String             @db.Text
+    metadata  Json? // { "tokens": 150, "model": "claude-3", etc }
+
+    // Context
+    snapshotId String? // Which snapshot this message relates to
+    parentId   String? // For threaded conversations
+
+    createdAt DateTime @default(now())
+
+    @@map("builder_conversations")
+}
+
+model BuilderFile {
+    id        String         @id @default(cuid())
+    projectId String
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // File Metadata
+    path      String // /src/components/Button.tsx
+    name      String // Button.tsx
+    extension String // .tsx
+    size      Int    @default(0)
+
+    // Content
+    content  String @db.Text
+    encoding String @default("utf-8")
+
+    // Generation Info
+    generatedBy BuilderAgentType // Which agent created/modified
+    lastEditBy  BuilderAgentType?
+    isGenerated Boolean           @default(true) // vs user-edited
+
+    // Status
+    status BuilderFileStatus @default(DRAFT)
+
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@unique([projectId, path])
+    @@map("builder_files")
+}
+
+model BuilderAgentRun {
+    id        String         @id @default(cuid())
+    projectId String
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // Agent Info
+    agentType BuilderAgentType
+    runId     String // Unique run identifier
+
+    // Execution Context
+    input  Json // Input data for agent
+    output Json? // Output/result from agent
+    prompt String? @db.Text // Actual prompt sent to LLM
+
+    // Metrics
+    startedAt  DateTime  @default(now())
+    finishedAt DateTime?
+    duration   Int? // milliseconds
+    tokensUsed Int       @default(0)
+    cost       Float     @default(0) // in USD
+
+    // Status
+    status BuilderAgentStatus @default(RUNNING)
+    error  String?            @db.Text
+
+    // Relations
+    triggeredBy String? // User ID or Agent that triggered
+    parentRunId String? // If this run was triggered by another agent
+
+    @@map("builder_agent_runs")
+}
+
+model BuilderLog {
+    id        String         @id @default(cuid())
+    projectId String
+    project   BuilderProject @relation(fields: [projectId], references: [id])
+
+    // Log Data
+    level    BuilderLogLevel @default(INFO)
+    message  String          @db.Text
+    metadata Json? // Additional context
+
+    // Source
+    source     String // "CodeAgent", "API", "WebSocket", etc
+    agentRunId String? // If related to agent execution
+
+    createdAt DateTime @default(now())
+
+    @@map("builder_logs")
+}
+
+// ENUMS
+enum BuilderStackType {
+    FRONTEND_ONLY
+    BACKEND_ONLY
+    FULLSTACK
+    MOBILE
+    DESKTOP
+}
+
+enum BuilderProjectStatus {
+    PLANNING // PlannerAgent working
+    DESIGNING // Architecture phase
+    CODING // CodeAgent active
+    TESTING // TestAgent running
+    REVIEWING // ReviewAgent checking
+    DEPLOYING // InfraAgent deploying
+    COMPLETED
+    PAUSED
+    ERROR
+}
+
+enum BuilderMessageRole {
+    USER
+    AGENT
+    SYSTEM
+}
+
+enum BuilderAgentType {
+    PLANNER
+    TASK
+    CODE
+    UX
+    INFRA
+    SUGGEST
+    TEST
+    DOC
+    REVIEW
+    MEMORY
+}
+
+enum BuilderFileStatus {
+    DRAFT
+    IN_REVIEW
+    APPROVED
+    NEEDS_UPDATE
+    DEPRECATED
+}
+
+enum BuilderAgentStatus {
+    PENDING
+    RUNNING
+    COMPLETED
+    FAILED
+    CANCELLED
+}
+
+enum BuilderLogLevel {
+    DEBUG
+    INFO
+    WARN
+    ERROR
+    CRITICAL
+}
+
+// Add to existing models
+model User {
+    // ... existing fields
+    builderProjects BuilderProject[]
+}
+
+model Company {
+    // ... existing fields
+    builderProjects BuilderProject[]
+}

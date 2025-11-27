@@ -17,6 +17,9 @@ import { XyronPromptsProvider } from '../../../application/providers/xyron-promp
 import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
 import { IBuilderErrorRepository } from '../../../application/repositories/builder-error.repository.interface';
 import { IBuilderAutoFixRepository } from '../../../application/repositories/builder-auto-fix.repository.interface';
+import { ApplyAutoFixUseCase } from '../../../application/use-cases/autofix/apply-autofix.use-case';
+import { StartPreviewUseCase } from '../../../application/use-cases/preview/start-preview.use-case';
+import { IBuilderPreviewRepository } from '../../../application/repositories/builder-preview.repository.interface';
 
 @Controller('builder/projects/:projectId/build')
 @UseGuards(JwtAuthGuard)
@@ -33,6 +36,7 @@ export class BuilderBuildsController {
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    private readonly previewRepository: IBuilderPreviewRepository,
   ) {}
 
   @Post()
@@ -56,6 +60,39 @@ export class BuilderBuildsController {
       };
     }
 
+    // Criar StartPreviewUseCase primeiro
+    const startPreviewUseCase = new StartPreviewUseCase(
+      this.projectRepository,
+      this.previewRepository,
+      this.snapshotRepository,
+    );
+
+    // Criar PhysicalBuildUseCase temporário (será recriado depois)
+    const physicalBuildUseCaseTemp = new PhysicalBuildUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      null as any, // Será injetado depois
+    );
+
+    // Criar ApplyAutoFixUseCase
+    const applyAutoFixUseCase = new ApplyAutoFixUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.autoFixRepository,
+      this.errorRepository,
+      this.contextRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      physicalBuildUseCaseTemp,
+      startPreviewUseCase,
+    );
+
+    // Criar AnalyzeLogsUseCase com ApplyAutoFixUseCase
     const analyzeLogsUseCase = new AnalyzeLogsUseCase(
       this.projectRepository,
       this.snapshotRepository,
@@ -65,8 +102,10 @@ export class BuilderBuildsController {
       this.aiAdapterFactory,
       this.xyronPrompts,
       this.sharedUniversalPrompts,
+      applyAutoFixUseCase,
     );
 
+    // Recriar PhysicalBuildUseCase com AnalyzeLogsUseCase
     const useCase = new PhysicalBuildUseCase(
       this.projectRepository,
       this.contextRepository,

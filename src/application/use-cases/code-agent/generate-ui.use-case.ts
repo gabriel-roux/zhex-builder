@@ -16,6 +16,7 @@ import { SharedUniversalPromptsProvider } from '../../providers/shared-universal
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateUIRequestDto, GenerateUIResponseDto } from '../../../domain/dtos/generate-ui.dto';
 import { GenerateIntegrationUseCase } from './generate-integration.use-case';
+import { needsContext } from '../../providers/context-needs-helper';
 
 export interface GenerateUIRequest extends GenerateUIRequestDto {}
 export interface GenerateUIResponse extends GenerateUIResponseDto {}
@@ -128,6 +129,8 @@ export class GenerateUIUseCase {
         'radius',
       ];
 
+      let isFirstToken = true;
+
       for (const tokenType of tokenTypes) {
         try {
           const tokenPath = `src/ui/tokens/${tokenType}.ts`;
@@ -136,24 +139,39 @@ export class GenerateUIUseCase {
             continue;
           }
 
+          // Apply needsContext() - mathematical tokens don't need context
+          const shouldIncludeContext = needsContext(tokenPath, 'token');
+          const contextToPass = shouldIncludeContext && isFirstToken
+            ? {
+                design: context.design,
+              }
+            : undefined;
+
           const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
             tokenPath,
             tokenType,
             project.name,
-            engineeringPlan,
+            contextToPass,
           );
+
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstToken
+            ? [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: phaseSystemPrompt },
+              ]
+            : [];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: tokenPrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
+            systemPrompt: isFirstToken ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 3000,
             temperature: 0.2,
             model,
           });
+
+          isFirstToken = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -180,19 +198,30 @@ export class GenerateUIUseCase {
       try {
         const themePath = 'src/ui/theme/theme-provider.tsx';
         if (!existingFilePaths.includes(themePath)) {
+          // Theme provider always needs design context
+          const shouldIncludeContext = needsContext(themePath, 'theme-provider');
+          const contextToPass = shouldIncludeContext
+            ? {
+                design: context.design,
+              }
+            : undefined;
+
           const themePrompt = this.hektorPrompts.buildUIThemePrompt(
             themePath,
             project.name,
-            engineeringPlan,
+            contextToPass,
           );
+
+          // Theme provider is generated early, so pass system prompts here
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: hektorPersonality },
+            { role: 'system' as const, content: phaseSystemPrompt },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: themePrompt,
             systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
+            conversationHistory,
             maxTokens: 4000,
             temperature: 0.2,
             model,
@@ -231,6 +260,8 @@ export class GenerateUIUseCase {
         { name: 'Tooltip', description: 'Tooltip com posicionamento' },
       ];
 
+      let isFirstPrimitive = true;
+
       for (const primitive of primitives) {
         try {
           const primitivePath = `src/ui/primitives/${primitive.name.toLowerCase()}.tsx`;
@@ -238,25 +269,40 @@ export class GenerateUIUseCase {
             continue;
           }
 
+          // Apply needsContext() - primitives usually don't need full design context
+          const shouldIncludeContext = needsContext(primitivePath, 'primitive');
+          const contextToPass = shouldIncludeContext && isFirstPrimitive
+            ? {
+                design: context.design,
+              }
+            : undefined;
+
           const primitivePrompt = this.hektorPrompts.buildUIPrimitivePrompt(
             primitivePath,
             primitive.name,
             primitive.description,
             project.name,
-            engineeringPlan,
+            contextToPass,
           );
+
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstPrimitive
+            ? [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: phaseSystemPrompt },
+              ]
+            : [];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: primitivePrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
+            systemPrompt: isFirstPrimitive ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 4000,
             temperature: 0.2,
             model,
           });
+
+          isFirstPrimitive = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -286,6 +332,8 @@ export class GenerateUIUseCase {
       if (engineeringPlan.uiComponents && Array.isArray(engineeringPlan.uiComponents)) {
         this.logger.log(`Generating ${engineeringPlan.uiComponents.length} complex UI components...`);
 
+        let isFirstComponent = true;
+
         for (const component of engineeringPlan.uiComponents) {
           const componentName = component.name;
           const componentPath = component.path || `src/ui/components/${componentName.toLowerCase()}.tsx`;
@@ -302,26 +350,49 @@ export class GenerateUIUseCase {
               continue;
             }
 
+            // Apply needsContext() - complex components need design context
+            const shouldIncludeContext = needsContext(componentPath, 'component');
+            const contextToPass = shouldIncludeContext && isFirstComponent
+              ? {
+                  design: context.design,
+                }
+              : undefined;
+
+            // Pass only relevant component data
+            const componentData = {
+              description: component.description,
+              props: component.props,
+              dependencies: component.dependencies,
+            };
+
             const componentPrompt = this.hektorPrompts.buildUIComponentPrompt(
               componentPath,
               componentName,
               description,
               dependencies,
               project.name,
-              engineeringPlan,
+              componentData,
+              contextToPass,
             );
+
+            // Pass system prompts only on first iteration
+            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstComponent
+              ? [
+                  { role: 'system' as const, content: hektorPersonality },
+                  { role: 'system' as const, content: phaseSystemPrompt },
+                ]
+              : [];
 
             const aiResponse = await aiAdapter.generateText({
               prompt: componentPrompt,
-              systemPrompt: universalSystemPrompt,
-              conversationHistory: [
-                { role: 'system', content: hektorPersonality },
-                { role: 'system', content: phaseSystemPrompt },
-              ],
+              systemPrompt: isFirstComponent ? universalSystemPrompt : undefined,
+              conversationHistory,
               maxTokens: 5000,
               temperature: 0.2,
               model,
             });
+
+            isFirstComponent = false;
 
             totalTokensUsed += aiResponse.tokensUsed;
 
@@ -350,6 +421,7 @@ export class GenerateUIUseCase {
 
       // 13. Gerar layout system
       this.logger.log('Generating layout system...');
+      let isFirstLayout = true;
       const layouts = [
         { name: 'Container', description: 'Container com max-width e padding responsivo' },
         { name: 'Grid', description: 'Grid system usando CSS Grid' },
@@ -365,25 +437,40 @@ export class GenerateUIUseCase {
             continue;
           }
 
+          // Apply needsContext() - layouts are complex and need design context
+          const shouldIncludeContext = needsContext(layoutPath, 'layout');
+          const contextToPass = shouldIncludeContext && isFirstLayout
+            ? {
+                design: context.design,
+              }
+            : undefined;
+
           const layoutPrompt = this.hektorPrompts.buildUILayoutPrompt(
             layoutPath,
             layout.name,
             layout.description,
             project.name,
-            engineeringPlan,
+            contextToPass,
           );
+
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstLayout
+            ? [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: phaseSystemPrompt },
+              ]
+            : [];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: layoutPrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
+            systemPrompt: isFirstLayout ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 3000,
             temperature: 0.2,
             model,
           });
+
+          isFirstLayout = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 

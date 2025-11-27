@@ -18,6 +18,13 @@ import { GenerateBackendUseCase } from '../../application/use-cases/code-agent/g
 import { GenerateFrontendUseCase } from '../../application/use-cases/code-agent/generate-frontend.use-case';
 import { GenerateUIUseCase } from '../../application/use-cases/code-agent/generate-ui.use-case';
 import { GenerateIntegrationUseCase } from '../../application/use-cases/code-agent/generate-integration.use-case';
+import { PhysicalBuildUseCase } from '../../application/use-cases/physical-build/physical-build.use-case';
+import { AnalyzeLogsUseCase } from '../../application/use-cases/log-agent/analyze-logs.use-case';
+import { ApplyAutoFixUseCase } from '../../application/use-cases/autofix/apply-autofix.use-case';
+import { StartPreviewUseCase } from '../../application/use-cases/preview/start-preview.use-case';
+import { IBuilderErrorRepository } from '../../application/repositories/builder-error.repository.interface';
+import { IBuilderAutoFixRepository } from '../../application/repositories/builder-auto-fix.repository.interface';
+import { IBuilderPreviewRepository } from '../../application/repositories/builder-preview.repository.interface';
 
 /**
  * Event Listeners para o Builder
@@ -38,6 +45,9 @@ export class BuilderEventListeners implements OnModuleInit {
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly hektorPrompts: HektorPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    private readonly errorRepository: IBuilderErrorRepository,
+    private readonly autoFixRepository: IBuilderAutoFixRepository,
+    private readonly previewRepository: IBuilderPreviewRepository,
   ) {}
 
   onModuleInit() {
@@ -89,7 +99,62 @@ export class BuilderEventListeners implements OnModuleInit {
       }
 
       // Instanciar use cases necessários na ordem correta
-      // 1. GenerateIntegrationUseCase (não depende de outros)
+      // 1. Criar StartPreviewUseCase primeiro (não depende de outros)
+      const startPreviewUseCase = new StartPreviewUseCase(
+        this.projectRepository,
+        this.previewRepository,
+        this.snapshotRepository,
+      );
+
+      // 2. Criar PhysicalBuildUseCase temporário (será recriado depois)
+      const physicalBuildUseCaseTemp = new PhysicalBuildUseCase(
+        this.projectRepository,
+        this.contextRepository,
+        this.agentRunRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        null as any, // Será injetado depois
+      );
+
+      // 3. Criar ApplyAutoFixUseCase
+      const applyAutoFixUseCase = new ApplyAutoFixUseCase(
+        this.projectRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        this.autoFixRepository,
+        this.errorRepository,
+        this.contextRepository,
+        this.aiAdapterFactory,
+        this.xyronPrompts,
+        this.sharedUniversalPrompts,
+        physicalBuildUseCaseTemp,
+        startPreviewUseCase,
+      );
+
+      // 4. Criar AnalyzeLogsUseCase com ApplyAutoFixUseCase
+      const analyzeLogsUseCase = new AnalyzeLogsUseCase(
+        this.projectRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        this.errorRepository,
+        this.autoFixRepository,
+        this.aiAdapterFactory,
+        this.xyronPrompts,
+        this.sharedUniversalPrompts,
+        applyAutoFixUseCase,
+      );
+
+      // 5. Recriar PhysicalBuildUseCase com AnalyzeLogsUseCase
+      const physicalBuildUseCase = new PhysicalBuildUseCase(
+        this.projectRepository,
+        this.contextRepository,
+        this.agentRunRepository,
+        this.snapshotRepository,
+        this.fileRepository,
+        analyzeLogsUseCase,
+      );
+
+      // 6. Criar GenerateIntegrationUseCase (depende de PhysicalBuildUseCase)
       const generateIntegrationUseCase = new GenerateIntegrationUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -100,9 +165,10 @@ export class BuilderEventListeners implements OnModuleInit {
         this.xyronPrompts,
         this.hektorPrompts,
         this.sharedUniversalPrompts,
+        physicalBuildUseCase,
       );
 
-      // 2. GenerateUIUseCase (depende de GenerateIntegrationUseCase)
+      // 7. GenerateUIUseCase (depende de GenerateIntegrationUseCase)
       const generateUIUseCase = new GenerateUIUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -115,7 +181,7 @@ export class BuilderEventListeners implements OnModuleInit {
         generateIntegrationUseCase,
       );
 
-      // 3. GenerateFrontendUseCase (depende de GenerateUIUseCase)
+      // 8. GenerateFrontendUseCase (depende de GenerateUIUseCase)
       const generateFrontendUseCase = new GenerateFrontendUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -128,7 +194,7 @@ export class BuilderEventListeners implements OnModuleInit {
         generateUIUseCase,
       );
 
-      // 4. GenerateBackendUseCase (depende de GenerateFrontendUseCase)
+      // 9. GenerateBackendUseCase (depende de GenerateFrontendUseCase)
       const generateBackendUseCase = new GenerateBackendUseCase(
         this.projectRepository,
         this.contextRepository,

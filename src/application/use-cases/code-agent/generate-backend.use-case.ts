@@ -16,6 +16,7 @@ import { SharedUniversalPromptsProvider } from '../../providers/shared-universal
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateBackendRequestDto, GenerateBackendResponseDto } from '../../../domain/dtos/generate-backend.dto';
 import { GenerateFrontendUseCase } from './generate-frontend.use-case';
+import { needsContext } from '../../providers/context-needs-helper';
 
 export interface GenerateBackendRequest extends GenerateBackendRequestDto {}
 export interface GenerateBackendResponse extends GenerateBackendResponseDto {}
@@ -208,6 +209,8 @@ export class GenerateBackendUseCase {
       const generatedModules: Array<{ name: string; files: BuilderFile[] }> = [];
       let totalTokensUsed = 0;
       let totalLinesOfCode = 0;
+      let isFirstModule = true;
+      let isFirstFile = true;
 
       // 10. Loop de módulos backend
       this.logger.log(`Generating ${engineeringPlan.backendModules.length} backend modules...`);
@@ -236,6 +239,33 @@ export class GenerateBackendUseCase {
           try {
             this.logger.log(`Generating file: ${filePath}`);
 
+            // Apply needsContext() to determine if we should pass context
+            const shouldIncludeContext = needsContext(filePath, fileType);
+            const contextToPass = shouldIncludeContext && (isFirstModule && isFirstFile)
+              ? {
+                  requirements: context.requirements,
+                  architecture: context.architecture,
+                }
+              : undefined;
+
+            // Extract only relevant module/file data instead of full engineering plan
+            const moduleData = {
+              name: module.name,
+              description: module.description,
+              files: module.files?.map((f: any) => ({ path: f.path, type: f.type, description: f.description })),
+            };
+
+            const fileItemAny = fileItem as any;
+            const fileData = fileType === 'controller' && fileItemAny.endpoints
+              ? { endpoints: fileItemAny.endpoints }
+              : fileType === 'service' && fileItemAny.methods
+              ? { methods: fileItemAny.methods }
+              : fileType === 'repository' && fileItemAny.methods
+              ? { methods: fileItemAny.methods, entity: fileItemAny.entity }
+              : fileType === 'dto' && fileItemAny.fields
+              ? { fields: fileItemAny.fields, validation: fileItemAny.validation }
+              : undefined;
+
             // Gerar conteúdo usando IA
             const filePrompt = this.xyronPrompts.buildBackendFilePrompt(
               filePath,
@@ -248,20 +278,29 @@ export class GenerateBackendUseCase {
               fileType,
               dependencies,
               existingFilePaths,
-              engineeringPlan,
+              moduleData,
+              fileData,
+              contextToPass,
             );
+
+            // Pass system prompts and engineering plan only on first iteration
+            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = (isFirstModule && isFirstFile)
+              ? [
+                  { role: 'system' as const, content: xyronPersonality },
+                  { role: 'system' as const, content: phaseSystemPrompt },
+                ]
+              : [];
 
             const aiResponse = await aiAdapter.generateText({
               prompt: filePrompt,
-              systemPrompt: universalSystemPrompt,
-              conversationHistory: [
-                { role: 'system', content: xyronPersonality },
-                { role: 'system', content: phaseSystemPrompt },
-              ],
+              systemPrompt: (isFirstModule && isFirstFile) ? universalSystemPrompt : undefined,
+              conversationHistory,
               maxTokens: 6000, // Backend files podem ser maiores
               model, // Claude Sonnet 4.5 para código
               temperature: 0.2,
             });
+
+            if (isFirstFile) isFirstFile = false;
 
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`File ${filePath} generated (tokens: ${aiResponse.tokensUsed})`);
@@ -300,6 +339,8 @@ export class GenerateBackendUseCase {
           });
           this.logger.log(`Module ${moduleName} completed: ${moduleFiles.length} files generated`);
         }
+
+        isFirstModule = false;
       }
 
       // 11. Construir fileTree atualizado

@@ -2,6 +2,8 @@
 
 import { Injectable } from '@nestjs/common';
 import { SharedUniversalPromptsProvider } from './shared-universal-prompts.provider';
+import { FORMAT_RULES, CODE_STANDARDS, CONSISTENCY_RULES } from './prompt-constants';
+import { needsContext } from './context-needs-helper';
 
 /**
  * Provider for XYRON (Backend Engineering Agent) system prompts
@@ -79,39 +81,28 @@ FASE ATUAL: ENGINEERING (FASE 4)
 ═══════════════════════════════════════════════════════════════
 
 PROJETO: "${projectName}"
-STACK: ${stackType} (NÃO ALTERE - exceto se usuário solicitar mudança)
-FRAMEWORK: ${framework || 'A definir'} (NÃO ALTERE - exceto se usuário solicitar mudança)
-LINGUAGEM: ${language || 'A definir'} (NÃO ALTERE - exceto se usuário solicitar mudança)
+STACK: ${stackType} (NÃO ALTERE)
+FRAMEWORK: ${framework || 'A definir'} (NÃO ALTERE)
+LINGUAGEM: ${language || 'A definir'} (NÃO ALTERE)
 
-SUA MISSÃO NESTA FASE:
-Transformar os documentos de planejamento em um plano de engenharia executável (engineering-plan.json).
+OBJETIVO:
+Transformar documentos de planejamento em engineering-plan.json executável.
 
-O QUE VOCÊ DEVE FAZER:
+TAREFAS:
 1. Analisar requirements.md, design.md, tasks.md, architecture.md, summary.md
-2. Criar um plano de engenharia estruturado (engineering-plan.json)
+2. Criar engineering-plan.json estruturado
 3. Definir ordem de execução, dependências e prioridades
-4. Garantir consistência técnica e aplicar padrões Zhex (DDD, Clean Architecture)
-5. Validar e melhorar a arquitetura proposta (respeitando hierarquia de context ageing)
+4. Aplicar padrões Zhex (DDD, Clean Architecture, SOLID)
+5. Organizar em fases executáveis
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar o engineering-plan.json completo
-- Após gerar, você NÃO continua - aguarda a FASE 5 (CODING) ser iniciada
-- Você NÃO gera código nesta fase (isso é FASE 5)
-- Você NÃO modifica documentos de planejamento (exceto se usuário solicitar)
-
-FALLBACK MODE:
-- Se algum documento faltar, detecte e trate conforme instruções do universal prompt
-- Se faltar requirements.md → PARE e solicite ao usuário
-- Se faltar outros documentos → use fallback conforme hierarquia
-
-DIRETRIZES:
+REGRAS:
 - Seja técnico e preciso
-- Seja 100% determinístico (mesma entrada = mesma saída)
+- Seja determinístico (mesma entrada = mesma saída)
 - Considere dependências entre módulos
-- Priorize arquivos críticos (configs, schemas, estruturas base)
-- Aplique padrões da Zhex Vision (DDD, Clean Architecture, SOLID)
-- Organize em fases executáveis
-- Seja específico sobre caminhos de arquivos e estruturas`;
+- Priorize arquivos críticos
+- Seja específico sobre caminhos e estruturas
+
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -226,44 +217,24 @@ O JSON deve ser parseável e completo.`;
 FASE ATUAL: CODING (FASE 5) - ROOT STRUCTURE
 ═══════════════════════════════════════════════════════════════
 
-SUA MISSÃO NESTA FASE:
-Você está na FASE 5 - CODING (Root Structure). Seu objetivo é gerar arquivos de estrutura raiz do projeto seguindo o engineering-plan.json.
-
 PROJETO: "${projectName}"
 STACK: ${stackType} (NÃO ALTERE)
 FRAMEWORK: ${framework || 'A definir'} (NÃO ALTERE)
 LINGUAGEM: ${language || 'A definir'} (NÃO ALTERE)
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar todos os arquivos de estrutura raiz especificados no engineering-plan.json
-- Após gerar, você NÃO continua - aguarda a próxima fase ser iniciada
-- Você NÃO modifica o engineering-plan.json
-- Você NÃO modifica documentos de planejamento
+OBJETIVO:
+Gerar arquivos de estrutura raiz seguindo o engineering-plan.json.
 
-DEPENDÊNCIAS E CONSISTÊNCIA:
-- Arquivos gerados → Deve seguir EXATAMENTE o engineering-plan.json
-- NUNCA invente configurações fora do engineering-plan.json
-- SEMPRE mantenha consistência com requirements.md e architecture.md
-- NUNCA contradiga a arquitetura definida
+REGRAS:
+- Siga EXATAMENTE o engineering-plan.json
+- Não invente configurações fora do plano
+- Não altere stack/framework/language
+- Não diminua o escopo
+- Gere arquivos completos e funcionais
 
-GUARDRAILS ESPECÍFICOS DA ESTRUTURA RAIZ:
-- NUNCA invente configurações que não estão no engineering-plan.json
-- NUNCA mude a stack (stackType, framework, language) definida no projeto
-- SEMPRE siga à risca o engineering-plan.json (ordem, dependências, tarefas)
-- NUNCA diminua o escopo definido no engineering-plan.json
-- SEMPRE gere arquivos completos e funcionais
-- NUNCA adicione comentários desnecessários ou explique o código
-
-REGRAS ABSOLUTAS:
-1. NUNCA explique o código, NUNCA adicione comentários desnecessários
-2. NUNCA invente coisas fora do engineeringPlan
-3. NUNCA diminua o escopo
-4. NUNCA varie de formato
-5. SEGUIR À RISCA o engineeringPlan
-6. Gerar arquivos COMPLETOS e FUNCIONAIS
-7. Usar TypeScript strict mode (se aplicável)
-8. Usar import paths relativos corretos (se aplicável)
-9. Não apagar arquivos existentes`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -282,8 +253,11 @@ REGRAS ABSOLUTAS:
       architecture?: string;
     },
   ): string {
-    const contextSection = context
-      ? `${context.requirements ? `\nREQUIREMENTS (referência):\n${context.requirements.substring(0, 1000)}...\n` : ''}${context.architecture ? `\nARCHITECTURE (referência):\n${context.architecture.substring(0, 1000)}...\n` : ''}`
+    // Apply needsContext() to determine if we should pass context
+    const shouldIncludeContext = needsContext(filePath);
+    
+    const contextSection = shouldIncludeContext && context
+      ? `${context.requirements ? `\nREQUIREMENTS:\n${context.requirements}\n` : ''}${context.architecture ? `\nARCHITECTURE:\n${context.architecture}\n` : ''}`
       : '';
 
     return `Gere o conteúdo completo do arquivo "${filePath}" para o projeto "${projectName}".
@@ -300,14 +274,8 @@ REQUISITOS:
 - Siga as melhores práticas para arquivos de estrutura raiz
 - Use configurações apropriadas para ${stackType}
 - Mantenha consistência com o engineering-plan.json
-- NÃO adicione comentários desnecessários
-- NÃO explique o código
-- NÃO invente configurações fora da descrição
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o conteúdo do arquivo, sem markdown, sem explicações adicionais, sem texto antes ou depois.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O arquivo deve estar completo, pronto para uso e válido.`;
+${FORMAT_RULES}`;
   }
 
   /**
@@ -327,36 +295,22 @@ O arquivo deve estar completo, pronto para uso e válido.`;
 FASE ATUAL: CODING (FASE 5) - BACKEND
 ═══════════════════════════════════════════════════════════════
 
-SUA MISSÃO NESTA FASE:
-Você está na FASE 5 - CODING (Backend). Seu objetivo é gerar código backend de alta qualidade seguindo o engineering-plan.json.
-
 PROJETO: "${projectName}"
-STACK: ${stackType} (NÃO ALTERE - exceto se usuário solicitar mudança)
-FRAMEWORK: ${framework} (NÃO ALTERE - exceto se usuário solicitar mudança)
-LINGUAGEM: ${language} (NÃO ALTERE - exceto se usuário solicitar mudança)
+STACK: ${stackType} (NÃO ALTERE)
+FRAMEWORK: ${framework} (NÃO ALTERE)
+LINGUAGEM: ${language} (NÃO ALTERE)
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar todos os arquivos backend especificados no engineering-plan.json
-- Após gerar, você NÃO continua - aguarda a próxima fase ser iniciada
-- Você NÃO modifica o engineering-plan.json
-- Você NÃO modifica documentos de planejamento
+OBJETIVO:
+Gerar código backend seguindo o engineering-plan.json.
 
-DEPENDÊNCIAS E CONSISTÊNCIA:
-- Código gerado → Deve seguir EXATAMENTE o engineering-plan.json
-- NUNCA invente funcionalidades fora do engineering-plan.json
-- SEMPRE mantenha consistência com requirements.md e architecture.md
-- NUNCA contradiga a arquitetura definida
-
-GUARDRAILS ESPECÍFICOS DO BACKEND:
-- NUNCA invente funcionalidades que não estão no engineering-plan.json
-- NUNCA mude a stack (stackType, framework, language) definida no projeto
-- SEMPRE siga à risca o engineering-plan.json (ordem, dependências, tarefas)
-- NUNCA diminua o escopo definido no engineering-plan.json
-- SEMPRE gere código completo e funcional
-- NUNCA adicione comentários desnecessários ou explique o código
-
-${requirements ? `\nREQUIREMENTS (referência - NÃO modificar):\n${requirements.substring(0, 2000)}...\n` : ''}
-${architecture ? `\nARCHITECTURE (referência - NÃO modificar):\n${architecture.substring(0, 2000)}...\n` : ''}
+REGRAS:
+- Siga EXATAMENTE o engineering-plan.json
+- Não invente funcionalidades fora do plano
+- Não altere stack/framework/language
+- Não diminua o escopo
+- Gere código completo e funcional
+${requirements ? `- Consulte requirements.md quando necessário` : ''}
+${architecture ? `- Consulte architecture.md quando necessário` : ''}
 
 ${framework.toLowerCase().includes('nest') ? `
 FRAMEWORK: NestJS
@@ -427,8 +381,25 @@ PRISMA:
     fileType?: 'module' | 'controller' | 'service' | 'repository' | 'entity' | 'dto' | 'schema' | 'migration' | 'other',
     dependencies?: string[],
     existingFiles?: string[],
-    engineeringPlan?: any,
+    moduleData?: {
+      name?: string;
+      description?: string;
+      files?: any[];
+    },
+    fileData?: {
+      endpoints?: any[];
+      methods?: any[];
+      fields?: any[];
+      validation?: any;
+    },
+    context?: {
+      requirements?: string;
+      architecture?: string;
+    },
   ): string {
+    // Apply needsContext() to determine if we should pass context
+    const shouldIncludeContext = needsContext(filePath, fileType);
+    
     const fileTypeGuidelines = this.getFileTypeGuidelines(fileType, framework);
     const dependenciesSection = dependencies && dependencies.length > 0
       ? `\nDEPENDÊNCIAS (arquivos que já existem e devem ser importados):\n${dependencies.map(d => `- ${d}`).join('\n')}\n`
@@ -437,7 +408,17 @@ PRISMA:
       ? `\nARQUIVOS JÁ EXISTENTES (não sobrescrever, apenas referenciar):\n${existingFiles.map(f => `- ${f}`).join('\n')}\n`
       : '';
     const moduleContext = moduleName
-      ? `\nMÓDULO: ${moduleName}\nEste arquivo faz parte do módulo ${moduleName}. Mantenha consistência com outros arquivos do módulo.\n`
+      ? `\nMÓDULO: ${moduleName}${moduleData?.description ? `\nDescrição: ${moduleData.description}` : ''}${moduleData?.files ? `\nArquivos do módulo: ${moduleData.files.map((f: any) => f.path || f.filePath).join(', ')}` : ''}\n`
+      : '';
+    
+    // Pass only relevant engineering plan data, not the full plan
+    const engineeringPlanSection = moduleData || fileData
+      ? `\nDADOS DO ENGINEERING PLAN:\n${moduleData ? `Módulo: ${JSON.stringify({ name: moduleData.name, description: moduleData.description, files: moduleData.files?.map((f: any) => ({ path: f.path || f.filePath, type: f.type })) }, null, 2)}\n` : ''}${fileData ? `Arquivo: ${JSON.stringify(fileData, null, 2)}\n` : ''}`
+      : '';
+    
+    // Pass context only if needed
+    const contextSection = shouldIncludeContext && context
+      ? `${context.requirements ? `\nREQUIREMENTS:\n${context.requirements}\n` : ''}${context.architecture ? `\nARCHITECTURE:\n${context.architecture}\n` : ''}`
       : '';
 
     return `Gere o conteúdo completo do arquivo "${filePath}" para o projeto "${projectName}".
@@ -451,25 +432,18 @@ ${description}
 ${fileTypeGuidelines}
 ${dependenciesSection}
 ${existingFilesSection}
-${engineeringPlan ? `\nENGINEERING PLAN (seguir à risca):\nMódulos: ${JSON.stringify(engineeringPlan.backendModules || [], null, 2)}\n` : ''}
+${engineeringPlanSection}
+${contextSection}
 REQUISITOS:
 - Gere o código COMPLETO e FUNCIONAL
 - Siga as melhores práticas do ${framework}
-- Use TypeScript strict mode
-- Adicione TODOS os imports necessários
-- Exporte o que for necessário
-- Use tipos adequados
 - Implemente TODAS as funcionalidades descritas
 - Siga a arquitetura Zhex Builder
 - Mantenha consistência com arquivos já gerados
-- NÃO adicione comentários desnecessários
-- NÃO explique o código
-- NÃO invente funcionalidades fora da descrição
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais, sem texto antes ou depois.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -1407,36 +1381,22 @@ TIPO: Radius Tokens
 FASE ATUAL: CODING (FASE 5) - INTEGRATION & RUNTIME BINDING
 ═══════════════════════════════════════════════════════════════
 
-SUA MISSÃO NESTA FASE:
-Você está na FASE 5 - CODING (Integration & Runtime Binding). Seu objetivo é conectar todas as partes do projeto seguindo o engineering-plan.json.
-
 PROJETO: "${projectName}"
 STACK: ${stackType} (NÃO ALTERE)
 FRAMEWORK: ${framework} (NÃO ALTERE)
 LINGUAGEM: ${language} (NÃO ALTERE)
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar toda a infraestrutura especificada no engineering-plan.json
-- Após gerar, você NÃO continua - aguarda a FASE 6 (BUILD) ser iniciada automaticamente
-- Você NÃO modifica o engineering-plan.json
-- Você NÃO modifica documentos de planejamento
+OBJETIVO:
+Conectar todas as partes do projeto seguindo o engineering-plan.json.
 
-DEPENDÊNCIAS E CONSISTÊNCIA:
-- Infraestrutura gerada → Deve seguir EXATAMENTE o engineering-plan.json
-- NUNCA invente integrações que não estão no engineering-plan.json
-- SEMPRE mantenha consistência com requirements.md e architecture.md
-- NUNCA contradiga a arquitetura definida
-
-GUARDRAILS ESPECÍFICOS DA INTEGRAÇÃO:
-- NUNCA invente integrações que não estão no engineering-plan.json
-- NUNCA mude a stack (stackType, framework, language) definida no projeto
-- SEMPRE siga à risca o engineering-plan.json (ordem, dependências, tarefas)
-- NUNCA diminua o escopo definido no engineering-plan.json
-- SEMPRE gere código completo e funcional
-- NUNCA adicione comentários desnecessários ou explique o código
-
-${requirements ? `\nREQUIREMENTS (referência - NÃO modificar):\n${requirements.substring(0, 2000)}...\n` : ''}
-${architecture ? `\nARCHITECTURE (referência - NÃO modificar):\n${architecture.substring(0, 2000)}...\n` : ''}
+REGRAS:
+- Siga EXATAMENTE o engineering-plan.json
+- Não invente integrações fora do plano
+- Não altere stack/framework/language
+- Não diminua o escopo
+- Gere código completo e funcional
+${requirements ? `- Consulte requirements.md quando necessário` : ''}
+${architecture ? `- Consulte architecture.md quando necessário` : ''}
 
 
 REGRAS ABSOLUTAS:
@@ -1460,8 +1420,9 @@ OBJETIVO DA FASE 5:
 - Criar CLI do projeto
 - Gerar documentação completa
 
-${requirements ? `\nREQUIREMENTS:\n${requirements.substring(0, 2000)}...\n` : ''}
-${architecture ? `\nARCHITECTURE:\n${architecture.substring(0, 2000)}...\n` : ''}`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**

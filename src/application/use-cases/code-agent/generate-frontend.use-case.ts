@@ -16,6 +16,7 @@ import { SharedUniversalPromptsProvider } from '../../providers/shared-universal
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateFrontendRequestDto, GenerateFrontendResponseDto } from '../../../domain/dtos/generate-frontend.dto';
 import { GenerateUIUseCase } from './generate-ui.use-case';
+import { needsContext } from '../../providers/context-needs-helper';
 
 export interface GenerateFrontendRequest extends GenerateFrontendRequestDto {}
 export interface GenerateFrontendResponse extends GenerateFrontendResponseDto {}
@@ -221,6 +222,8 @@ export class GenerateFrontendUseCase {
       const generatedHooks: Array<{ name: string; files: BuilderFile[] }> = [];
       const generatedProviders: Array<{ name: string; files: BuilderFile[] }> = [];
       let totalTokensUsed = 0;
+      let isFirstPage = true;
+      let isFirstComponent = true;
 
       // 10. Loop de páginas frontend
       if (hasFrontendPages) {
@@ -240,6 +243,22 @@ export class GenerateFrontendUseCase {
           try {
             this.logger.log(`Generating page: ${pagePath} (route: ${route})`);
 
+            // Apply needsContext() - pages always need context
+            const shouldIncludeContext = needsContext(pagePath, 'page');
+            const contextToPass = shouldIncludeContext && isFirstPage
+              ? {
+                  requirements: context.requirements,
+                  design: context.design,
+                }
+              : undefined;
+
+            // Pass only relevant page data, not full engineering plan
+            const pageData = {
+              description: page.description,
+              route: page.route || page.path,
+              components: page.components || [],
+            };
+
             // Gerar página principal
             const pagePrompt = this.hektorPrompts.buildFrontendPagePrompt(
               pagePath,
@@ -248,20 +267,28 @@ export class GenerateFrontendUseCase {
               components,
               project.name,
               backendEndpoints,
-              engineeringPlan,
+              pageData,
+              contextToPass,
             );
+
+            // Pass system prompts only on first iteration
+            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstPage
+              ? [
+                  { role: 'system' as const, content: hektorPersonality },
+                  { role: 'system' as const, content: phaseSystemPrompt },
+                ]
+              : [];
 
             const aiResponse = await aiAdapter.generateText({
               prompt: pagePrompt,
-              systemPrompt: universalSystemPrompt,
-              conversationHistory: [
-                { role: 'system', content: hektorPersonality },
-                { role: 'system', content: phaseSystemPrompt },
-              ],
+              systemPrompt: isFirstPage ? universalSystemPrompt : undefined,
+              conversationHistory,
               maxTokens: 5000,
               temperature: 0.2,
               model, // Claude Sonnet 4.5 para código
             });
+
+            isFirstPage = false;
 
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`Page ${pagePath} generated (tokens: ${aiResponse.tokensUsed})`);
@@ -390,26 +417,42 @@ Retorne APENAS o código, sem markdown.`;
           try {
             this.logger.log(`Generating component: ${componentName} (${componentPath})`);
 
+            // Apply needsContext() for components
+            const shouldIncludeContext = needsContext(componentPath, 'component');
+            const contextToPass = shouldIncludeContext && isFirstComponent
+              ? {
+                  design: context.design,
+                }
+              : undefined;
+
             const componentPrompt = this.hektorPrompts.buildFrontendComponentPrompt(
               componentPath,
               componentName,
               description,
               dependencies,
               project.name,
-              engineeringPlan,
+              undefined, // No full engineering plan
+              contextToPass,
             );
+
+            // Pass system prompts only on first component iteration
+            const conversationHistory = isFirstComponent
+              ? [
+                  { role: 'system' as const, content: hektorPersonality },
+                  { role: 'system' as const, content: phaseSystemPrompt },
+                ]
+              : [];
 
             const aiResponse = await aiAdapter.generateText({
               prompt: componentPrompt,
-              systemPrompt: universalSystemPrompt,
-              conversationHistory: [
-                { role: 'system', content: hektorPersonality },
-                { role: 'system', content: phaseSystemPrompt },
-              ],
+              systemPrompt: isFirstComponent ? universalSystemPrompt : undefined,
+              conversationHistory,
               maxTokens: 4000,
               temperature: 0.2,
               model, // Claude Sonnet 4.5 para código
             });
+
+            isFirstComponent = false;
 
             totalTokensUsed += aiResponse.tokensUsed;
             this.logger.log(`Component ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);

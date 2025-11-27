@@ -17,6 +17,9 @@ import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
 import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateIntegrationRequestDto, GenerateIntegrationResponseDto } from '../../../domain/dtos/generate-integration.dto';
+import { needsContext } from '../../providers/context-needs-helper';
+import { forwardRef, Inject } from '@nestjs/common';
+import { PhysicalBuildUseCase } from '../physical-build/physical-build.use-case';
 
 export interface GenerateIntegrationRequest extends GenerateIntegrationRequestDto {}
 export interface GenerateIntegrationResponse extends GenerateIntegrationResponseDto {}
@@ -35,6 +38,8 @@ export class GenerateIntegrationUseCase {
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly hektorPrompts: HektorPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    @Inject(forwardRef(() => PhysicalBuildUseCase))
+    private readonly physicalBuildUseCase: PhysicalBuildUseCase,
   ) {}
 
   async execute(request: GenerateIntegrationRequest): Promise<GenerateIntegrationResponse> {
@@ -155,6 +160,7 @@ export class GenerateIntegrationUseCase {
       const cliFiles: BuilderFile[] = [];
       const documentationFiles: BuilderFile[] = [];
       let totalTokensUsed = 0;
+      let isFirstFile = true;
 
       // 8. Gerar infraestrutura
       this.logger.log('Generating infrastructure files...');
@@ -169,17 +175,24 @@ export class GenerateIntegrationUseCase {
             project.framework || 'nestjs',
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 2000,
             temperature: 0.2,
             model,
           });
+
+          isFirstFile = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -211,17 +224,24 @@ export class GenerateIntegrationUseCase {
             'nextjs',
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 2000,
             temperature: 0.2,
             model,
           });
+
+          if (isFirstFile) isFirstFile = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -255,13 +275,18 @@ export class GenerateIntegrationUseCase {
             5432, // db port
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 2500,
             temperature: 0.2,
             model,
@@ -298,13 +323,18 @@ export class GenerateIntegrationUseCase {
             'http://localhost:3000',
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 1500,
             temperature: 0.2,
             model,
@@ -337,6 +367,8 @@ export class GenerateIntegrationUseCase {
         { name: 'RequestIdMiddleware', description: 'Adiciona request ID único a cada request' },
       ];
 
+      let isFirstMiddleware = true;
+
       for (const middleware of backendMiddlewareTypes) {
         try {
           const middlewarePath = `src/infra/middlewares/${middleware.name.toLowerCase()}.ts`;
@@ -351,13 +383,18 @@ export class GenerateIntegrationUseCase {
             project.name,
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 2000,
             temperature: 0.2,
             model,
@@ -397,17 +434,24 @@ export class GenerateIntegrationUseCase {
             project.name,
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 2000,
             temperature: 0.2,
             model,
           });
+
+          if (isFirstFile) isFirstFile = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -449,9 +493,9 @@ export class GenerateIntegrationUseCase {
             prompt,
             systemPrompt: universalSystemPrompt,
             conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+              { role: 'system' as const, content: hektorPersonality },
+              { role: 'system' as const, content: integrationSystemPrompt },
+            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
             maxTokens: 5000,
             model,
             temperature: 0.2,
@@ -492,9 +536,9 @@ export class GenerateIntegrationUseCase {
             prompt,
             systemPrompt: universalSystemPrompt,
             conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+              { role: 'system' as const, content: hektorPersonality },
+              { role: 'system' as const, content: integrationSystemPrompt },
+            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
             maxTokens: 4000,
             temperature: 0.2,
             model,
@@ -538,9 +582,9 @@ export class GenerateIntegrationUseCase {
               prompt,
               systemPrompt: universalSystemPrompt,
               conversationHistory: [
-                { role: 'system', content: xyronPersonality },
-                { role: 'system', content: integrationSystemPrompt },
-              ],
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
               maxTokens: 1500,
               temperature: 0.2,
               model,
@@ -589,9 +633,9 @@ export class GenerateIntegrationUseCase {
             prompt,
             systemPrompt: universalSystemPrompt,
             conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+              { role: 'system' as const, content: hektorPersonality },
+              { role: 'system' as const, content: integrationSystemPrompt },
+            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
             maxTokens: 1500,
             temperature: 0.2,
             model,
@@ -629,17 +673,25 @@ export class GenerateIntegrationUseCase {
             project.name,
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = (isFirstFile || isFirstMiddleware)
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: (isFirstFile || isFirstMiddleware) ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 3000,
             temperature: 0.2,
             model,
           });
+
+          if (isFirstFile) isFirstFile = false;
+          if (isFirstMiddleware) isFirstMiddleware = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
@@ -690,13 +742,18 @@ export class GenerateIntegrationUseCase {
             },
           );
 
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: integrationSystemPrompt },
+              ]
+            : [];
+
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: integrationSystemPrompt },
-            ],
+            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            conversationHistory,
             maxTokens: 4000,
             temperature: 0.3,
             model,
@@ -739,18 +796,11 @@ export class GenerateIntegrationUseCase {
       await this.agentRunRepository.update(codeRun);
       this.logger.log(`CodeRun marked as COMPLETED: ${codeRun.id}`);
 
-      // 20. Atualizar projeto para COMPLETED
-      // Primeiro tenta ir para TESTING, depois COMPLETED
-      const testingStatus = ProjectStatusEnum.TESTING;
+      // 20. Atualizar projeto diretamente para COMPLETED (pulando TESTING)
+      // O PhysicalBuildUseCase será chamado automaticamente após isso
       const completedStatus = ProjectStatusEnum.COMPLETED;
       
-      if (project.statusObject.canTransitionTo(new ProjectStatus(testingStatus))) {
-        project.status = testingStatus;
-        await this.projectRepository.update(project);
-        this.logger.log(`Project status updated to TESTING: ${project.id}`);
-      }
-      
-      // Agora tenta ir para COMPLETED
+      // Tenta transicionar diretamente para COMPLETED
       if (project.statusObject.canTransitionTo(new ProjectStatus(completedStatus))) {
         project.status = completedStatus;
       } else {
@@ -766,7 +816,7 @@ export class GenerateIntegrationUseCase {
       
       project.progress = 100;
       await this.projectRepository.update(project);
-      this.logger.log(`Project marked as COMPLETED (or final status): ${project.id}, progress: 100%`);
+      this.logger.log(`Project marked as COMPLETED: ${project.id}, progress: 100%`);
 
       // 21. Criar snapshot final (v2.3.5)
       const phase5FilesCount =
@@ -814,12 +864,31 @@ export class GenerateIntegrationUseCase {
 
       this.logger.log(`Final snapshot created: ${savedSnapshot.id} (${savedSnapshot.version})`);
 
-      // 22. Disparar evento build.completed
+      // 22. Chamar automaticamente PhysicalBuildUseCase (FASE 6)
+      this.logger.log(`Calling PhysicalBuildUseCase to begin Phase 6 (Build)...`);
+      try {
+        const buildResult = await this.physicalBuildUseCase.execute({
+          projectId: request.projectId,
+          deployType: 'none',
+          includeNodeModules: false,
+        });
+
+        if (!buildResult.success) {
+          this.logger.warn(`PhysicalBuildUseCase failed: ${buildResult.error}. Continuing with response...`);
+        } else {
+          this.logger.log(`✅ Phase 6 (Build) completed successfully!`);
+        }
+      } catch (buildError: any) {
+        this.logger.error(`Error in PhysicalBuildUseCase: ${buildError.message}`, buildError.stack);
+        // Não falhar o fluxo, apenas logar o erro
+      }
+
+      // 23. Disparar evento build.completed (para notificações, se necessário)
       this.logger.log(
         `🎉 Event: build.completed dispatched for project: ${request.projectId}, run: ${codeRun.runId}`,
       );
 
-      // 23. Retornar resposta
+      // 24. Retornar resposta
       return {
         success: true,
         infrastructure: {

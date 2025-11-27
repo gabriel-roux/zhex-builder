@@ -15,6 +15,11 @@ import { AnalyzeLogsUseCase } from '../../../application/use-cases/log-agent/ana
 import { AIAdapterFactory } from '../../../application/factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../../application/providers/xyron-prompts.provider';
 import { SharedUniversalPromptsProvider } from '../../../application/providers/shared-universal-prompts.provider';
+import { ApplyAutoFixUseCase } from '../../../application/use-cases/autofix/apply-autofix.use-case';
+import { PhysicalBuildUseCase } from '../../../application/use-cases/physical-build/physical-build.use-case';
+import { StartPreviewUseCase } from '../../../application/use-cases/preview/start-preview.use-case';
+import { IBuilderContextRepository } from '../../../application/repositories/builder-context.repository.interface';
+import { IBuilderPreviewRepository } from '../../../application/repositories/builder-preview.repository.interface';
 
 @Controller('builder/projects/:projectId')
 @UseGuards(JwtAuthGuard)
@@ -30,6 +35,8 @@ export class BuilderLogsController {
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    private readonly contextRepository: IBuilderContextRepository,
+    private readonly previewRepository: IBuilderPreviewRepository,
   ) {}
 
   @Post('logs/analyze')
@@ -101,6 +108,39 @@ export class BuilderLogsController {
       line: l.metadata?.lineNumber || undefined,
     }));
 
+    // Criar StartPreviewUseCase primeiro
+    const startPreviewUseCase = new StartPreviewUseCase(
+      this.projectRepository,
+      this.previewRepository,
+      this.snapshotRepository,
+    );
+
+    // Criar PhysicalBuildUseCase temporário
+    const physicalBuildUseCaseTemp = new PhysicalBuildUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      null as any, // Será injetado depois
+    );
+
+    // Criar ApplyAutoFixUseCase
+    const applyAutoFixUseCase = new ApplyAutoFixUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.autoFixRepository,
+      this.errorRepository,
+      this.contextRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      physicalBuildUseCaseTemp,
+      startPreviewUseCase,
+    );
+
+    // Criar AnalyzeLogsUseCase com ApplyAutoFixUseCase
     const useCase = new AnalyzeLogsUseCase(
       this.projectRepository,
       this.snapshotRepository,
@@ -110,6 +150,7 @@ export class BuilderLogsController {
       this.aiAdapterFactory,
       this.xyronPrompts,
       this.sharedUniversalPrompts,
+      applyAutoFixUseCase,
     );
 
     return useCase.execute({

@@ -60,6 +60,39 @@ export class BuilderAutofixController {
       };
     }
 
+    // Criar StartPreviewUseCase primeiro
+    const startPreviewUseCase = new StartPreviewUseCase(
+      this.projectRepository,
+      this.previewRepository,
+      this.snapshotRepository,
+    );
+
+    // Criar PhysicalBuildUseCase temporário
+    const physicalBuildUseCaseTemp = new PhysicalBuildUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      null as any, // Será injetado depois
+    );
+
+    // Criar ApplyAutoFixUseCase
+    const applyAutoFixUseCase = new ApplyAutoFixUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.autoFixRepository,
+      this.errorRepository,
+      this.contextRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      physicalBuildUseCaseTemp,
+      startPreviewUseCase,
+    );
+
+    // Criar AnalyzeLogsUseCase com ApplyAutoFixUseCase
     const analyzeLogsUseCase = new AnalyzeLogsUseCase(
       this.projectRepository,
       this.snapshotRepository,
@@ -69,8 +102,10 @@ export class BuilderAutofixController {
       this.aiAdapterFactory,
       this.xyronPrompts,
       this.sharedUniversalPrompts,
+      applyAutoFixUseCase,
     );
 
+    // Recriar PhysicalBuildUseCase com AnalyzeLogsUseCase
     const physicalBuildUseCase = new PhysicalBuildUseCase(
       this.projectRepository,
       this.contextRepository,
@@ -80,12 +115,14 @@ export class BuilderAutofixController {
       analyzeLogsUseCase,
     );
 
-    const startPreviewUseCase = new StartPreviewUseCase(
+    // Recriar StartPreviewUseCase (já criado acima)
+    const startPreviewUseCaseFinal = new StartPreviewUseCase(
       this.projectRepository,
       this.previewRepository,
       this.snapshotRepository,
     );
 
+    // Recriar ApplyAutoFixUseCase com PhysicalBuildUseCase atualizado
     const useCase = new ApplyAutoFixUseCase(
       this.projectRepository,
       this.snapshotRepository,
@@ -97,7 +134,7 @@ export class BuilderAutofixController {
       this.xyronPrompts,
       this.sharedUniversalPrompts,
       physicalBuildUseCase,
-      startPreviewUseCase,
+      startPreviewUseCaseFinal,
     );
 
     return useCase.execute({

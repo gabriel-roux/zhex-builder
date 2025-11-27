@@ -25,6 +25,14 @@ import { GenerateBackendUseCase } from '../../../application/use-cases/code-agen
 import { GenerateFrontendUseCase } from '../../../application/use-cases/code-agent/generate-frontend.use-case';
 import { GenerateUIUseCase } from '../../../application/use-cases/code-agent/generate-ui.use-case';
 import { GenerateIntegrationUseCase } from '../../../application/use-cases/code-agent/generate-integration.use-case';
+import { PhysicalBuildUseCase } from '../../../application/use-cases/physical-build/physical-build.use-case';
+import { AnalyzeLogsUseCase } from '../../../application/use-cases/log-agent/analyze-logs.use-case';
+import { ApplyAutoFixUseCase } from '../../../application/use-cases/autofix/apply-autofix.use-case';
+import { StartPreviewUseCase } from '../../../application/use-cases/preview/start-preview.use-case';
+import { IBuilderErrorRepository } from '../../../application/repositories/builder-error.repository.interface';
+import { IBuilderAutoFixRepository } from '../../../application/repositories/builder-auto-fix.repository.interface';
+import { IBuilderLogRepository } from '../../../application/repositories/builder-log.repository.interface';
+import { IBuilderPreviewRepository } from '../../../application/repositories/builder-preview.repository.interface';
 
 @Controller('builder/projects/:projectId/messages')
 @UseGuards(JwtAuthGuard)
@@ -41,6 +49,10 @@ export class BuilderMessagesController {
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly hektorPrompts: HektorPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    private readonly errorRepository: IBuilderErrorRepository,
+    private readonly autoFixRepository: IBuilderAutoFixRepository,
+    private readonly logRepository: IBuilderLogRepository,
+    private readonly previewRepository: IBuilderPreviewRepository,
   ) {}
 
   @Post()
@@ -68,7 +80,85 @@ export class BuilderMessagesController {
     // Instanciar use cases necessários para o ProcessMessageUseCase
     // Ordem: primeiro os use cases que não dependem de outros, depois os que dependem
     
-    // 1. Criar GenerateIntegrationUseCase primeiro (não depende de outros)
+    // 1. Criar StartPreviewUseCase primeiro (não depende de outros)
+    const startPreviewUseCase = new StartPreviewUseCase(
+      this.projectRepository,
+      this.previewRepository,
+      this.snapshotRepository,
+    );
+
+    // 2. Criar ApplyAutoFixUseCase (depende de StartPreviewUseCase e PhysicalBuildUseCase)
+    // Mas PhysicalBuildUseCase ainda não existe, então vamos criar depois
+    
+    // 3. Criar AnalyzeLogsUseCase (depende de ApplyAutoFixUseCase)
+    // Mas ApplyAutoFixUseCase ainda não existe, então vamos criar depois
+    
+    // 4. Criar PhysicalBuildUseCase (depende de AnalyzeLogsUseCase)
+    // Mas AnalyzeLogsUseCase ainda não existe, então vamos criar depois
+    
+    // 5. Agora criar AnalyzeLogsUseCase com ApplyAutoFixUseCase temporário (null)
+    const analyzeLogsUseCase = new AnalyzeLogsUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.errorRepository,
+      this.autoFixRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      null as any, // Será injetado depois
+    );
+
+    // 6. Criar PhysicalBuildUseCase (depende de AnalyzeLogsUseCase)
+    const physicalBuildUseCase = new PhysicalBuildUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      analyzeLogsUseCase,
+    );
+
+    // 7. Criar ApplyAutoFixUseCase (depende de PhysicalBuildUseCase e StartPreviewUseCase)
+    const applyAutoFixUseCase = new ApplyAutoFixUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.autoFixRepository,
+      this.errorRepository,
+      this.contextRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      physicalBuildUseCase,
+      startPreviewUseCase,
+    );
+
+    // 8. Atualizar AnalyzeLogsUseCase com ApplyAutoFixUseCase
+    // Como não podemos atualizar depois da instanciação, vamos recriar
+    const analyzeLogsUseCaseWithAutoFix = new AnalyzeLogsUseCase(
+      this.projectRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      this.errorRepository,
+      this.autoFixRepository,
+      this.aiAdapterFactory,
+      this.xyronPrompts,
+      this.sharedUniversalPrompts,
+      applyAutoFixUseCase,
+    );
+
+    // 9. Recriar PhysicalBuildUseCase com AnalyzeLogsUseCase atualizado
+    const physicalBuildUseCaseWithLogs = new PhysicalBuildUseCase(
+      this.projectRepository,
+      this.contextRepository,
+      this.agentRunRepository,
+      this.snapshotRepository,
+      this.fileRepository,
+      analyzeLogsUseCaseWithAutoFix,
+    );
+
+    // 10. Criar GenerateIntegrationUseCase (depende de PhysicalBuildUseCase)
     const generateIntegrationUseCase = new GenerateIntegrationUseCase(
       this.projectRepository,
       this.contextRepository,
@@ -79,6 +169,7 @@ export class BuilderMessagesController {
       this.xyronPrompts,
       this.hektorPrompts,
       this.sharedUniversalPrompts,
+      physicalBuildUseCaseWithLogs,
     );
 
     // 2. Criar GenerateUIUseCase (depende de GenerateIntegrationUseCase)
@@ -94,7 +185,7 @@ export class BuilderMessagesController {
       generateIntegrationUseCase,
     );
 
-    // 3. Criar GenerateFrontendUseCase (depende de GenerateUIUseCase)
+    // 12. Criar GenerateFrontendUseCase (depende de GenerateUIUseCase)
     const generateFrontendUseCase = new GenerateFrontendUseCase(
       this.projectRepository,
       this.contextRepository,
@@ -107,7 +198,7 @@ export class BuilderMessagesController {
       generateUIUseCase,
     );
 
-    // 4. Criar GenerateBackendUseCase (depende de GenerateFrontendUseCase)
+    // 13. Criar GenerateBackendUseCase (depende de GenerateFrontendUseCase)
     const generateBackendUseCase = new GenerateBackendUseCase(
       this.projectRepository,
       this.contextRepository,

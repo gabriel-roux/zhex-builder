@@ -55,8 +55,11 @@ export class PhysicalBuildUseCase {
         throw new Error('Projeto não encontrado');
       }
 
-      if (project.status !== ProjectStatusEnum.COMPLETED) {
-        throw new Error(`Projeto não está COMPLETED. Status atual: ${project.status}`);
+      // Aceitar TESTING ou COMPLETED (fluxo automático pode chamar quando está em TESTING)
+      // O projeto pode estar em TESTING quando chamado automaticamente após FASE 5
+      this.logger.log(`Project status: ${project.status} (accepting TESTING or COMPLETED)`);
+      if (project.status !== ProjectStatusEnum.COMPLETED && project.status !== ProjectStatusEnum.TESTING) {
+        throw new Error(`Projeto não está em status válido para build. Status atual: ${project.status}. Esperado: COMPLETED ou TESTING`);
       }
 
       // Buscar snapshot final
@@ -282,8 +285,8 @@ export class PhysicalBuildUseCase {
         };
       }
 
-      // 11. Chamar automaticamente o AnalyzeLogsUseCase (FASE 8)
-      this.logger.log('Calling AnalyzeLogsUseCase to begin Phase 8 (Log Analysis)...');
+      // 11. Chamar automaticamente o AnalyzeLogsUseCase (FASE 7)
+      this.logger.log('Calling AnalyzeLogsUseCase to begin Phase 7 (Log Analysis)...');
       const logAnalysisResult = await this.analyzeLogsUseCase.execute({
         projectId: request.projectId,
         logs: allLogs,
@@ -294,7 +297,7 @@ export class PhysicalBuildUseCase {
         this.logger.warn(`Log analysis failed: ${logAnalysisResult.error}. Continuing with build response...`);
       } else {
         this.logger.log(
-          `Phase 8 (Log Analysis) completed: ${logAnalysisResult.errorsDetected || 0} errors detected, ${logAnalysisResult.autoFixPlans?.length || 0} fix plans generated`,
+          `Phase 7 (Log Analysis) completed: ${logAnalysisResult.errorsDetected || 0} errors detected, ${logAnalysisResult.autoFixPlans?.length || 0} fix plans generated`,
         );
       }
 

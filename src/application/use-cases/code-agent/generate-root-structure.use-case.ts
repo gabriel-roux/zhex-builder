@@ -17,6 +17,7 @@ import { SharedUniversalPromptsProvider } from '../../providers/shared-universal
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateRootStructureRequestDto, GenerateRootStructureResponseDto } from '../../../domain/dtos/generate-root-structure.dto';
 import { GenerateBackendUseCase } from './generate-backend.use-case';
+import { needsContext } from '../../providers/context-needs-helper';
 
 export interface GenerateRootStructureRequest extends GenerateRootStructureRequestDto {}
 export interface GenerateRootStructureResponse extends GenerateRootStructureResponseDto {}
@@ -107,9 +108,11 @@ export class GenerateRootStructureUseCase {
       }
 
       // 8. Preparar para gerar arquivos - Sonnet 4.5 para código
-      // Universal prompt + personalidade XYRON + prompt específico da fase
+      // System prompts serão passados apenas na primeira iteração
       const aiAdapter = this.aiAdapterFactory.createCodingAdapter();
       const model = this.aiAdapterFactory.getModelForAgent('CODING');
+      
+      // Preparar system prompts (serão passados apenas na primeira iteração)
       const universalSystemPrompt = this.sharedUniversalPrompts.buildUniversalSystemPrompt();
       const xyronPersonality = this.xyronPrompts.buildXyronPersonalityPrompt();
       const phaseSystemPrompt = this.xyronPrompts.buildCodeGenerationSystemPrompt(
@@ -139,6 +142,16 @@ export class GenerateRootStructureUseCase {
         try {
           this.logger.log(`Generating file ${i + 1}/${engineeringPlan.rootStructure.length}: ${filePath}`);
 
+          // Apply needsContext() to determine if we should pass context
+          const shouldIncludeContext = needsContext(filePath);
+          const contextToPass = shouldIncludeContext
+            ? {
+                requirements: context.requirements,
+                design: context.design,
+                architecture: context.architecture,
+              }
+            : undefined;
+
           // Gerar conteúdo usando IA
           const filePrompt = this.xyronPrompts.buildFileGenerationPrompt(
             filePath,
@@ -147,20 +160,21 @@ export class GenerateRootStructureUseCase {
             project.stackType,
             project.framework,
             project.language,
-            {
-              requirements: context.requirements,
-              design: context.design,
-              architecture: context.architecture,
-            },
+            contextToPass,
           );
+
+          // Pass system prompts only on first iteration
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = i === 0
+            ? [
+                { role: 'system' as const, content: xyronPersonality },
+                { role: 'system' as const, content: phaseSystemPrompt },
+              ]
+            : [];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: filePrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: xyronPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
+            systemPrompt: i === 0 ? universalSystemPrompt : undefined, // Only pass on first iteration
+            conversationHistory,
             maxTokens: 4000, // Ajustar conforme necessário
             temperature: 0.2, // Baixa temperatura para código mais consistente
             model, // Claude Sonnet 4.5 para código

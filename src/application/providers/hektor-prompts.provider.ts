@@ -2,6 +2,8 @@
 
 import { Injectable } from '@nestjs/common';
 import { SharedUniversalPromptsProvider } from './shared-universal-prompts.provider';
+import { FORMAT_RULES, CODE_STANDARDS, CONSISTENCY_RULES } from './prompt-constants';
+import { needsContext } from './context-needs-helper';
 
 /**
  * Provider for HEKTOR (Frontend Engineering Agent) system prompts
@@ -84,36 +86,22 @@ SEU ESTILO DE CÓDIGO:
 FASE ATUAL: CODING (FASE 5) - FRONTEND
 ═══════════════════════════════════════════════════════════════
 
-SUA MISSÃO NESTA FASE:
-Você está na FASE 5 - CODING (Frontend). Seu objetivo é gerar código frontend de alta qualidade seguindo o engineering-plan.json.
-
 PROJETO: "${projectName}"
-STACK: ${stackType} (NÃO ALTERE - exceto se usuário solicitar mudança)
-FRAMEWORK: Next.js 15 (App Router) (NÃO ALTERE - exceto se usuário solicitar mudança)
-LINGUAGEM: ${language} (NÃO ALTERE - exceto se usuário solicitar mudança)
+STACK: ${stackType} (NÃO ALTERE)
+FRAMEWORK: Next.js 15 (App Router) (NÃO ALTERE)
+LINGUAGEM: ${language} (NÃO ALTERE)
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar todos os arquivos frontend especificados no engineering-plan.json
-- Após gerar, você NÃO continua - aguarda a próxima fase ser iniciada
-- Você NÃO modifica o engineering-plan.json
-- Você NÃO modifica documentos de planejamento
+OBJETIVO:
+Gerar código frontend seguindo o engineering-plan.json.
 
-DEPENDÊNCIAS E CONSISTÊNCIA:
-- Código gerado → Deve seguir EXATAMENTE o engineering-plan.json
-- NUNCA invente funcionalidades fora do engineering-plan.json
-- SEMPRE mantenha consistência com requirements.md e design.md
-- NUNCA contradiga o design definido
-
-GUARDRAILS ESPECÍFICOS DO FRONTEND:
-- NUNCA invente funcionalidades que não estão no engineering-plan.json
-- NUNCA mude a stack (stackType, framework, language) definida no projeto
-- SEMPRE siga à risca o engineering-plan.json (ordem, dependências, tarefas)
-- NUNCA diminua o escopo definido no engineering-plan.json
-- SEMPRE gere código completo e funcional
-- NUNCA adicione comentários desnecessários ou explique o código
-
-${requirements ? `\nREQUIREMENTS (referência - NÃO modificar):\n${requirements.substring(0, 2000)}...\n` : ''}
-${design ? `\nDESIGN (referência - NÃO modificar):\n${design.substring(0, 2000)}...\n` : ''}
+REGRAS:
+- Siga EXATAMENTE o engineering-plan.json
+- Não invente funcionalidades fora do plano
+- Não altere stack/framework/language
+- Não diminua o escopo
+- Gere código completo e funcional
+${requirements ? `- Consulte requirements.md quando necessário` : ''}
+${design ? `- Consulte design.md quando necessário` : ''}
 
 
 ARQUITETURA NEXT.JS 15 (OBRIGATÓRIO):
@@ -196,11 +184,32 @@ ${design ? `\nDESIGN:\n${design.substring(0, 2000)}...\n` : ''}`;
     components: string[],
     projectName: string,
     backendEndpoints?: string[],
-    engineeringPlan?: any,
+    pageData?: {
+      description?: string;
+      route?: string;
+      components?: string[];
+    },
+    context?: {
+      requirements?: string;
+      design?: string;
+    },
   ): string {
+    // Apply needsContext() - pages always need context
+    const shouldIncludeContext = needsContext(filePath, 'page');
+    
     const componentsList = components.length > 0 ? `\nCOMPONENTES DISPONÍVEIS:\n${components.map(c => `- ${c}`).join('\n')}\n` : '';
     const endpointsList = backendEndpoints && backendEndpoints.length > 0
       ? `\nENDPOINTS BACKEND DISPONÍVEIS:\n${backendEndpoints.map(e => `- ${e}`).join('\n')}\n`
+      : '';
+    
+    // Pass only relevant page data, not full engineering plan
+    const pageDataSection = pageData
+      ? `\nDADOS DA PÁGINA:\n${JSON.stringify({ description: pageData.description, route: pageData.route, components: pageData.components }, null, 2)}\n`
+      : '';
+    
+    // Pass context only if needed
+    const contextSection = shouldIncludeContext && context
+      ? `${context.requirements ? `\nREQUIREMENTS:\n${context.requirements}\n` : ''}${context.design ? `\nDESIGN:\n${context.design}\n` : ''}`
       : '';
 
     return `Gere o conteúdo completo da página Next.js 15 localizada em "${filePath}".
@@ -210,20 +219,17 @@ DESCRIÇÃO:
 ${description}
 ${componentsList}
 ${endpointsList}
-${engineeringPlan ? `\nENGINEERING PLAN:\nUI Guidelines: ${JSON.stringify(engineeringPlan.uiComponents || [], null, 2)}\n` : ''}
-
+${pageDataSection}
+${contextSection}
 REQUISITOS:
 - Use Server Component por padrão (sem "use client" a menos que necessário)
 - Carregue dados usando fetch() do backend
 - Forneça fallback UI (loading, error)
-- Renderize componentes definidos no engineeringPlan
-- Siga o design do engineeringPlan
+- Renderize componentes definidos
 - Inclua meta tags apropriadas
 - Estrutura SEO-friendly
 - HTML acessível (ARIA)
 - Responsivo e mobile-friendly
-- TypeScript strict mode
-- Imports relativos corretos
 
 ESTRUTURA ESPERADA:
 - Export default function Page()
@@ -233,10 +239,9 @@ ESTRUTURA ESPERADA:
 - Error handling
 - Loading states
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -249,10 +254,18 @@ O código deve estar completo, pronto para uso e compilando.`;
     dependencies: string[],
     projectName: string,
     engineeringPlan?: any,
+    context?: {
+      design?: string;
+    },
   ): string {
+    // Apply needsContext() to determine if we should pass context
+    const shouldIncludeContext = needsContext(filePath, 'component');
+    
     const depsList = dependencies.length > 0 ? `\nDEPENDÊNCIAS:\n${dependencies.map(d => `- ${d}`).join('\n')}\n` : '';
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    
+    // Pass context only if needed
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere um componente React reutilizável em "${filePath}".
@@ -261,8 +274,7 @@ NOME DO COMPONENTE: ${componentName}
 DESCRIÇÃO:
 ${description}
 ${depsList}
-${designGuidelines}
-
+${contextSection}
 REQUISITOS:
 - Siga princípios de atomic design
 - NÃO tenha lógica de negócio dentro do componente
@@ -282,10 +294,9 @@ ESTRUTURA ESPERADA:
 - JSX com acessibilidade
 - Estilos inline ou CSS modules (conforme padrão do projeto)
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -438,35 +449,21 @@ TIPO: I18n Provider
 FASE ATUAL: CODING (FASE 5) - UI/DESIGN SYSTEM
 ═══════════════════════════════════════════════════════════════
 
-SUA MISSÃO NESTA FASE:
-Você está na FASE 5 - CODING (UI/Design System). Seu objetivo é gerar um Design System completo baseado no engineering-plan.json e design.md.
-
 PROJETO: "${projectName}"
 STACK: ${stackType} (NÃO ALTERE)
 FRAMEWORK: ${framework} (NÃO ALTERE)
 LINGUAGEM: ${language} (NÃO ALTERE)
 
-QUANDO VOCÊ PARA:
-- Você para quando gerar todos os componentes UI especificados no engineering-plan.json
-- Após gerar, você NÃO continua - aguarda a próxima fase ser iniciada
-- Você NÃO modifica o engineering-plan.json
-- Você NÃO modifica design.md
+OBJETIVO:
+Gerar Design System completo baseado no engineering-plan.json e design.md.
 
-DEPENDÊNCIAS E CONSISTÊNCIA:
-- Design System → Deve seguir EXATAMENTE o engineering-plan.json
-- NUNCA invente componentes que não estão no engineering-plan.json
-- SEMPRE mantenha consistência com design.md
-- NUNCA contradiga o design definido
-
-GUARDRAILS ESPECÍFICOS DO UI/DESIGN SYSTEM:
-- NUNCA invente componentes que não estão no engineering-plan.json
-- NUNCA mude a stack (stackType, framework, language) definida no projeto
-- SEMPRE siga à risca o engineering-plan.json (ordem, dependências, tarefas)
-- NUNCA diminua o escopo definido no engineering-plan.json
-- SEMPRE gere código completo e funcional
-- NUNCA adicione comentários desnecessários ou explique o código
-
-${design ? `\nDESIGN (referência - NÃO modificar):\n${design.substring(0, 2000)}...\n` : ''}
+REGRAS:
+- Siga EXATAMENTE o engineering-plan.json
+- Não invente componentes fora do plano
+- Não altere stack/framework/language
+- Não diminua o escopo
+- Gere código completo e funcional
+${design ? `- Consulte design.md quando necessário` : ''}
 
 
 FILOSOFIA ESTÉTICA (DNA VISUAL):
@@ -577,19 +574,23 @@ ${design ? `\nDESIGN GUIDELINES:\n${design.substring(0, 2000)}...\n` : ''}`;
     filePath: string,
     tokenType: 'colors' | 'spacing' | 'typography' | 'shadows' | 'radius',
     projectName: string,
-    engineeringPlan?: any,
+    context?: {
+      design?: string;
+    },
   ): string {
+    // Apply needsContext() - mathematical tokens don't need context
+    const shouldIncludeContext = needsContext(filePath, 'token');
+    
     const tokenGuidelines = this.getTokenTypeGuidelines(tokenType);
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere tokens de design do tipo "${tokenType}" em "${filePath}".
 
 PROJETO: ${projectName}
 ${tokenGuidelines}
-${designGuidelines}
-
+${contextSection}
 REQUISITOS:
 - Crie CSS Variables (--token-name: value)
 - Crie TypeScript types para autocomplete
@@ -598,10 +599,8 @@ REQUISITOS:
 - Exporte objetos tipados para uso em TS
 - Siga a filosofia estética de minimalismo tecnológico premium
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}`;
   }
 
   /**
@@ -610,17 +609,21 @@ O código deve estar completo, pronto para uso e compilando.`;
   buildUIThemePrompt(
     filePath: string,
     projectName: string,
-    engineeringPlan?: any,
+    context?: {
+      design?: string;
+    },
   ): string {
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    // Theme provider always needs design context
+    const shouldIncludeContext = needsContext(filePath, 'theme-provider');
+    
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere um Theme Provider completo em "${filePath}".
 
 PROJETO: ${projectName}
-${designGuidelines}
-
+${contextSection}
 REQUISITOS:
 - Exponha toggleTheme()
 - Injete CSS vars no :root
@@ -629,7 +632,6 @@ REQUISITOS:
 - Persista preferência do usuário (localStorage)
 - Exporte hook useTheme()
 - Integre com tokens de design
-- TypeScript strict mode
 
 ESTRUTURA ESPERADA:
 - ThemeContext criado com createContext
@@ -638,10 +640,9 @@ ESTRUTURA ESPERADA:
 - Função toggleTheme()
 - Injeção de CSS variables no :root baseado no tema atual
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -652,10 +653,15 @@ O código deve estar completo, pronto para uso e compilando.`;
     componentName: string,
     description: string,
     projectName: string,
-    engineeringPlan?: any,
+    context?: {
+      design?: string;
+    },
   ): string {
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    // Primitives don't usually need full design context, but check anyway
+    const shouldIncludeContext = needsContext(filePath, 'primitive');
+    
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere um componente primitivo "${componentName}" em "${filePath}".
@@ -663,8 +669,7 @@ O código deve estar completo, pronto para uso e compilando.`;
 PROJETO: ${projectName}
 DESCRIÇÃO:
 ${description}
-${designGuidelines}
-
+${contextSection}
 REQUISITOS:
 - Sempre tipado com TypeScript interfaces
 - Sempre acessível (ARIA attributes)
@@ -684,10 +689,9 @@ ESTRUTURA ESPERADA:
 - JSX com acessibilidade
 - Export default o componente
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -699,11 +703,28 @@ O código deve estar completo, pronto para uso e compilando.`;
     description: string,
     dependencies: string[],
     projectName: string,
-    engineeringPlan?: any,
+    componentData?: {
+      description?: string;
+      props?: any;
+      dependencies?: string[];
+    },
+    context?: {
+      design?: string;
+    },
   ): string {
+    // Apply needsContext() to determine if we should pass context
+    const shouldIncludeContext = needsContext(filePath, 'component');
+    
     const depsList = dependencies.length > 0 ? `\nDEPENDÊNCIAS:\n${dependencies.map(d => `- ${d}`).join('\n')}\n` : '';
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    
+    // Pass only relevant component data, not full engineering plan
+    const componentDataSection = componentData
+      ? `\nDADOS DO COMPONENTE:\n${JSON.stringify({ description: componentData.description, props: componentData.props, dependencies: componentData.dependencies }, null, 2)}\n`
+      : '';
+    
+    // Pass context only if needed
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere um componente UI complexo "${componentName}" em "${filePath}".
@@ -712,8 +733,8 @@ PROJETO: ${projectName}
 DESCRIÇÃO:
 ${description}
 ${depsList}
-${designGuidelines}
-
+${componentDataSection}
+${contextSection}
 REQUISITOS:
 - Compor primitives (Button, Input, Card, etc.)
 - Organizado em src/ui/components
@@ -721,7 +742,6 @@ REQUISITOS:
 - Animações suaves (Framer Motion se necessário)
 - Responsivo e mobile-friendly
 - Acessível (ARIA)
-- TypeScript strict mode
 - Use tokens de design
 - Siga filosofia estética de minimalismo tecnológico premium
 
@@ -732,10 +752,9 @@ ESTRUTURA ESPERADA:
 - Animações leves
 - Export default o componente
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -746,10 +765,15 @@ O código deve estar completo, pronto para uso e compilando.`;
     layoutName: string,
     description: string,
     projectName: string,
-    engineeringPlan?: any,
+    context?: {
+      design?: string;
+    },
   ): string {
-    const designGuidelines = engineeringPlan?.design
-      ? `\nDESIGN GUIDELINES:\n${JSON.stringify(engineeringPlan.design, null, 2)}\n`
+    // Apply needsContext() - layouts are complex and need design context
+    const shouldIncludeContext = needsContext(filePath, 'layout');
+    
+    const contextSection = shouldIncludeContext && context && context.design
+      ? `\nDESIGN:\n${context.design}\n`
       : '';
 
     return `Gere um componente de layout "${layoutName}" em "${filePath}".
@@ -757,8 +781,7 @@ O código deve estar completo, pronto para uso e compilando.`;
 PROJETO: ${projectName}
 DESCRIÇÃO:
 ${description}
-${designGuidelines}
-
+${contextSection}
 REQUISITOS:
 - Container: max-width, padding responsivo
 - Grid: CSS Grid ou Flexbox
@@ -767,7 +790,6 @@ REQUISITOS:
 - Surface: componentes de superfície com elevação
 - Responsivo e mobile-friendly
 - Use tokens de spacing
-- TypeScript strict mode
 
 ESTRUTURA ESPERADA:
 - Interface para props
@@ -775,10 +797,9 @@ ESTRUTURA ESPERADA:
 - Props para customização (maxWidth, padding, gap, etc.)
 - Export default o componente
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**
@@ -802,7 +823,6 @@ REQUISITOS:
 - Animações devem melhorar sensação de movimento
 - Easing suave (ease-in-out, ease-out)
 - Props para controlar duração, delay, easing
-- TypeScript strict mode
 
 ESTRUTURA ESPERADA:
 - Interface para props
@@ -810,10 +830,9 @@ ESTRUTURA ESPERADA:
 - Animações com motion components
 - Export default o componente
 
-FORMATO DE RESPOSTA:
-Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
-NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
-O código deve estar completo, pronto para uso e compilando.`;
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 
   /**

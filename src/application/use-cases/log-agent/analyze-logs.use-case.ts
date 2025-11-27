@@ -16,6 +16,8 @@ import { AIAdapterFactory } from '../../factories/ai-adapter.factory';
 import { XyronPromptsProvider } from '../../providers/xyron-prompts.provider';
 import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { LogAnalysisRequestDto, LogAnalysisResponseDto } from '../../../domain/dtos/log-analysis.dto';
+import { forwardRef, Inject } from '@nestjs/common';
+import { ApplyAutoFixUseCase } from '../autofix/apply-autofix.use-case';
 
 export interface LogAnalysisRequest extends LogAnalysisRequestDto {}
 export interface LogAnalysisResponse extends LogAnalysisResponseDto {}
@@ -33,6 +35,8 @@ export class AnalyzeLogsUseCase {
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly xyronPrompts: XyronPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
+    @Inject(forwardRef(() => ApplyAutoFixUseCase))
+    private readonly applyAutoFixUseCase: ApplyAutoFixUseCase,
   ) {}
 
   async execute(request: LogAnalysisRequest): Promise<LogAnalysisResponse> {
@@ -247,12 +251,35 @@ export class AnalyzeLogsUseCase {
 
       this.logger.log(`Snapshot updated: ${savedSnapshot.id} (${savedSnapshot.version})`);
 
-      // 7. Disparar evento build.logAnalysis.completed
+      // 7. Se houver planos de correção, chamar automaticamente ApplyAutoFixUseCase (FASE 8)
+      if (createdAutoFixes.length > 0) {
+        this.logger.log(`Calling ApplyAutoFixUseCase to begin Phase 8 (AutoFix)...`);
+        try {
+          const autoFixResult = await this.applyAutoFixUseCase.execute({
+            projectId: request.projectId,
+            autoRebuild: true, // Rebuild automático após correções
+          });
+
+          if (!autoFixResult.success) {
+            this.logger.warn(`ApplyAutoFixUseCase failed: ${autoFixResult.error}`);
+          } else {
+            this.logger.log(`✅ Phase 8 (AutoFix) completed: ${autoFixResult.fixesApplied || 0} fixes applied`);
+            // FASE 9 (Preview) será chamada automaticamente pelo ApplyAutoFixUseCase se autoRebuild: true
+          }
+        } catch (autoFixError: any) {
+          this.logger.error(`Error in automatic AutoFix: ${autoFixError.message}`, autoFixError.stack);
+          // Não falhar o fluxo, apenas logar o erro
+        }
+      } else {
+        this.logger.log(`No auto-fix plans generated. Skipping Phase 8 (AutoFix).`);
+      }
+
+      // 8. Disparar evento build.logAnalysis.completed
       this.logger.log(
         `📢 Event: build.logAnalysis.completed dispatched for project: ${request.projectId}`,
       );
 
-      // 8. Retornar resposta
+      // 9. Retornar resposta
       return {
         success: true,
         errorsDetected: createdErrors.length,

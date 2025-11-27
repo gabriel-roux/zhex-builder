@@ -34,13 +34,13 @@ export const AGENT_MODELS = {
   },
   // Log Analysis: Claude Sonnet 4.5 (Anthropic) - análise rápida
   LOG_ANALYSIS: {
-    provider: 'anthropic' as AIProvider,
-    model: 'claude-sonnet-4-5-20250929',
+    provider: 'openai' as AIProvider,
+    model: 'gpt-4.1',
   },
   // AutoFix: Claude Sonnet 4.5 (Anthropic) - correções rápidas
   AUTOFIX: {
-    provider: 'anthropic' as AIProvider,
-    model: 'claude-sonnet-4-5-20250929',
+    provider: 'openai' as AIProvider,
+    model: 'gpt-4.1',
   },
 } as const;
 

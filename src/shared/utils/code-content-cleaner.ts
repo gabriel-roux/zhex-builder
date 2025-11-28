@@ -42,16 +42,31 @@ export function cleanMarkdownFences(content: string): string {
       }
     }
     // Se encontrou uma linha não-vazia, usar a partir dela
+    // IMPORTANTE: Se a primeira linha não-vazia começa com "export", NUNCA remover
     if (firstNonEmptyIndex > 0) {
-      lines = lines.slice(firstNonEmptyIndex);
-      cleaned = lines.join('\n');
+      const firstNonEmptyLine = lines[firstNonEmptyIndex].trim();
+      // Se a primeira linha não-vazia começa com "export", preservar desde o início (incluindo linhas vazias antes)
+      // Isso garante que "export default" não seja removido
+      if (firstNonEmptyLine.startsWith('export')) {
+        // Não remover nada - preservar tudo desde o início
+        // Apenas remover linhas vazias do final se necessário
+      } else {
+        // Para outros casos, remover linhas vazias do início normalmente
+        lines = lines.slice(firstNonEmptyIndex);
+        cleaned = lines.join('\n');
+      }
     }
   }
 
   // CORRIGIR imports incompletos (linhas que parecem imports mas não têm "import")
   // Detecta padrões como: "React from 'react'" ou "{ useState } from 'react'"
+  // IMPORTANTE: NUNCA remover ou modificar linhas que começam com "export"
   const fixedLines = lines.map((line, index) => {
     const trimmed = line.trim();
+    // NUNCA modificar linhas que começam com "export" - preservar exatamente como estão
+    if (trimmed.startsWith('export')) {
+      return line;
+    }
     // Apenas corrigir nas primeiras 10 linhas (provavelmente são imports)
     if (index < 10 && trimmed && !trimmed.startsWith('import') && !trimmed.startsWith('export') && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
       // Verifica se parece um import: contém "from" e aspas

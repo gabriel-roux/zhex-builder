@@ -185,11 +185,6 @@ Crie um JSON estruturado (engineering-plan.json) com:
       "db": "backend/src/db/",
       "main": "backend/src/main.ts"
     },
-    "shared": {
-      "docs": "docs/",
-      "infra": "infra/",
-      "docker": "infra/"
-    },
     "importAliases": {
       "frontend": {
         "@/components": "frontend/src/components",
@@ -218,10 +213,12 @@ REGRAS DE ESTRUTURA:
    - Cada item deve ter: path, type (file/directory), description, priority, dependencies
    - DEVE incluir arquivos em FRONTEND/: frontend/package.json, frontend/tsconfig.json, frontend/next.config.ts, frontend/tailwind.config.ts, frontend/postcss.config.mjs
    - DEVE incluir arquivos em BACKEND/: backend/package.json, backend/tsconfig.json, backend/nest-cli.json
-   - DEVE incluir diretórios: frontend/, backend/, frontend/src/, backend/src/, backend/prisma/, docs/, infra/
+   - DEVE incluir diretórios: frontend/, backend/, frontend/src/, backend/src/, backend/prisma/
   
 2. BACKEND MODULES (SE NECESSÁRIO)
    - Módulos NestJS/Express necessários
+   - DEVE criar o main.ts no backend/src/main.ts
+   - DEVE criar o app.module.ts no backend/src/app.module.ts
    - Cada módulo: name, path, description, files[], priority
    - Considere: controllers, services, modules, DTOs, entities, repositories
 
@@ -438,8 +435,11 @@ REGRAS OBRIGATÓRIAS PARA postcss.config.mjs:
 - NUNCA use comentários de linha (//)
 - NUNCA use comentários de bloco (/* */)
 - O arquivo deve conter APENAS código JavaScript/TypeScript, sem nenhum comentário
+- OBRIGATÓRIO: A primeira linha DEVE começar com "export default"
+- NUNCA remova a palavra "export" do início do arquivo
 - Exemplo ERRADO: // PostCSS configuration
-- Exemplo CORRETO: export default { plugins: { ... } }
+- Exemplo ERRADO: default { plugins: { tailwindcss: {}, autoprefixer: {} } } (faltando "export")
+- Exemplo CORRETO: export default { plugins: { tailwindcss: {}, autoprefixer: {} } }
 `
       : '';
 

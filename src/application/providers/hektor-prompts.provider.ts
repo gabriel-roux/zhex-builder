@@ -320,7 +320,7 @@ ${contextSection}
 ${layoutInstructions}
 ${importInstructions}
 REQUISITOS:
-- Use Server Component por padrão (sem "use client" a menos que necessário)
+${isLayout ? '- Server Component (NÃO use "use client" no layout raiz)' : '- OBRIGATÓRIO: PRIMEIRA LINHA deve ser "use client" (páginas precisam ser client components)'}
 ${isLayout ? '' : '- Carregue dados usando fetch() do backend'}
 ${isLayout ? '' : '- Forneça fallback UI (loading, error)'}
 - Renderize componentes definidos
@@ -330,7 +330,8 @@ ${isLayout ? '' : '- Forneça fallback UI (loading, error)'}
 - Responsivo e mobile-friendly
 
 ESTRUTURA ESPERADA:
-- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+${isLayout ? '- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)' : '- PRIMEIRA LINHA: "use client" (OBRIGATÓRIO para páginas)'}
+${isLayout ? '' : '- SEGUNDA LINHA: Imports (após "use client")'}
 ${isLayout ? '- Metadata export (obrigatório para layout)' : '- Metadata export (se necessário)'}
 - Export default function ${isLayout ? 'RootLayout' : 'Page'}()
 ${isLayout ? '- Providers wrapping children' : '- Data fetching com fetch()'}
@@ -339,10 +340,10 @@ ${isLayout ? '' : '- Error handling'}
 ${isLayout ? '' : '- Loading states'}
 
 ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
-1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
-2. Linhas seguintes: Código do componente/página
-3. NUNCA pule imports na primeira linha
-4. NUNCA comece com declarações sem imports primeiro
+${isLayout ? '1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)' : '1. PRIMEIRA LINHA: "use client" (OBRIGATÓRIO para páginas, NÃO para layout)'}
+${isLayout ? '2. Linhas seguintes: Código do componente/página' : '2. SEGUNDA LINHA: Imports (após "use client")'}
+${isLayout ? '3. NUNCA pule imports na primeira linha' : '3. Linhas seguintes: Código do componente/página'}
+${isLayout ? '4. NUNCA comece com declarações sem imports primeiro' : '4. NUNCA pule "use client" na primeira linha de páginas'}
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}

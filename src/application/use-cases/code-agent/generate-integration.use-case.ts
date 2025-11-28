@@ -17,7 +17,6 @@ import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
 import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateIntegrationRequestDto, GenerateIntegrationResponseDto } from '../../../domain/dtos/generate-integration.dto';
-import { needsContext } from '../../providers/context-needs-helper';
 import { forwardRef, Inject } from '@nestjs/common';
 import { PhysicalBuildUseCase } from '../physical-build/physical-build.use-case';
 import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
@@ -198,7 +197,6 @@ export class GenerateIntegrationUseCase {
       const backendTests: Array<{ name: string; files: BuilderFile[] }> = [];
       const frontendTests: Array<{ name: string; files: BuilderFile[] }> = [];
       const cliFiles: BuilderFile[] = [];
-      const documentationFiles: BuilderFile[] = [];
       let totalTokensUsed = 0;
 
       // 8. Gerar infraestrutura em paralelo (primeiro sequencial, demais paralelos)
@@ -875,88 +873,7 @@ export class GenerateIntegrationUseCase {
       }
 
 
-      // 16. Gerar documentação (apenas runtime e ui-system, removendo architecture/endpoints/components que são redundantes)
-      this.logger.log('Generating documentation (runtime and ui-system only)...');
-      const allDocTypes: Array<'runtime' | 'ui-system'> = [
-        'runtime',
-        'ui-system',
-      ];
-      const docTypes = allDocTypes.filter((docType): docType is 'runtime' | 'ui-system' => 
-        !existingFilePaths.includes(`docs/${docType}.md`)
-      );
-
-      if (docTypes.length > 0) {
-        const docResults = await executeConcurrently(
-          docTypes,
-          async (docType) => {
-            const docPath = `docs/${docType}.md`;
-
-            const prompt = this.xyronPrompts.buildDocumentationPrompt(
-              docPath,
-              docType,
-              project.name,
-              engineeringPlan,
-              {
-                requirements: context.requirements,
-                design: context.design,
-                architecture: context.architecture,
-              },
-            );
-
-            const aiResponse = await aiAdapter.generateText({
-              prompt,
-              systemPrompt: undefined,
-              conversationHistory: [],
-              maxTokens: 4000,
-              temperature: 0.3,
-              model,
-              timeout: 120000, // 120s para código
-            });
-
-            const file = BuilderFile.create(
-              request.projectId,
-              docPath,
-              cleanMarkdownFences(aiResponse.content),
-              AgentTypeEnum.CODE,
-              true,
-            );
-
-            const savedFile = await this.fileRepository.save(file);
-          
-          // Validar estrutura
-          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
-          if (!validation.isValid) {
-            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
-          }
-            existingFilePaths.push(docPath);
-
-            this.logger.log(`Documentation ${docType}.md generated (tokens: ${aiResponse.tokensUsed})`);
-
-            return {
-              file: savedFile,
-              tokensUsed: aiResponse.tokensUsed,
-            };
-          },
-          {
-            concurrency: 2,
-            continueOnError: true,
-          },
-        );
-
-        for (const result of docResults) {
-          if (result.error) {
-            this.logger.warn(`Error generating documentation: ${result.error.message}`);
-            continue;
-          }
-
-          if (result.result) {
-            documentationFiles.push(result.result.file);
-            totalTokensUsed += result.result.tokensUsed;
-          }
-        }
-      }
-
-      // 17. Construir fileTree atualizado
+      // 16. Construir fileTree atualizado
       const allFiles = await this.fileRepository.findByProjectId(request.projectId);
       const fileTree = this.buildFileTree(allFiles);
 
@@ -1040,8 +957,7 @@ export class GenerateIntegrationUseCase {
         mockRuntimeFiles.length +
         backendTests.reduce((sum, t) => sum + t.files.length, 0) +
         frontendTests.reduce((sum, t) => sum + t.files.length, 0) +
-        cliFiles.length +
-        documentationFiles.length;
+        cliFiles.length;
 
       const finalSnapshot = BuilderSnapshot.create(
         request.projectId,
@@ -1170,14 +1086,6 @@ export class GenerateIntegrationUseCase {
         },
         cli: {
           files: cliFiles.map(f => ({
-            id: f.id,
-            path: f.path,
-            size: f.size,
-            linesOfCode: f.linesOfCode,
-          })),
-        },
-        documentation: {
-          files: documentationFiles.map(f => ({
             id: f.id,
             path: f.path,
             size: f.size,

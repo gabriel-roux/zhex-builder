@@ -158,8 +158,8 @@ export class CreateProjectUseCase {
       throw new Error('Prompt é obrigatório');
     }
 
-    if (request.prompt.length > 10000) {
-      throw new Error('Prompt muito longo (máximo 10000 caracteres)');
+    if (request.prompt.length > 100000) {
+      throw new Error('Prompt muito longo (máximo 100000 caracteres)');
     }
   }
 

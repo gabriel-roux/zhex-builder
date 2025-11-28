@@ -137,10 +137,14 @@ export class GenerateRootStructureUseCase {
 
       // Gerar primeiro arquivo sequencialmente (para passar system prompts)
       if (firstFileItem) {
-        const firstFilePath = firstFileItem.filePath || firstFileItem.path;
-        const firstDescription = firstFileItem.description || '';
+        // Pular diretórios - eles são criados automaticamente quando arquivos são salvos dentro deles
+        if (firstFileItem.type === 'directory') {
+          this.logger.log(`Skipping directory: ${firstFileItem.filePath || firstFileItem.path} (directories are created automatically)`);
+        } else {
+          const firstFilePath = firstFileItem.filePath || firstFileItem.path;
+          const firstDescription = firstFileItem.description || '';
 
-        if (firstFilePath) {
+          if (firstFilePath) {
           try {
             this.logger.log(`Generating file 1/${engineeringPlan.rootStructure.length}: ${firstFilePath}`);
 
@@ -205,6 +209,7 @@ export class GenerateRootStructureUseCase {
             this.logger.error(`Error generating first file ${firstFilePath}: ${fileError.message}`, fileError.stack);
           }
         }
+        }
       }
 
       // Gerar demais arquivos em paralelo
@@ -214,6 +219,12 @@ export class GenerateRootStructureUseCase {
         const parallelResults = await executeConcurrently(
           remainingFiles,
           async (fileItem: any, index) => {
+            // Pular diretórios - eles são criados automaticamente quando arquivos são salvos dentro deles
+            if (fileItem.type === 'directory') {
+              this.logger.log(`Skipping directory: ${fileItem.filePath || fileItem.path} (directories are created automatically)`);
+              return null;
+            }
+
             const filePath = fileItem.filePath || fileItem.path;
             const description = fileItem.description || '';
 

@@ -223,7 +223,8 @@ export class EngineerPlanUseCase {
         this.logger.error(`AI Response content preview: ${aiResponse.content.substring(0, 500)}`);
         throw new Error(`Erro ao parsear engineering-plan.json: ${parseError.message}`);
       }
-
+      this.logger.log(`engineeringPlan: ${JSON.stringify(engineeringPlan)}`);
+      
       // 8. Validar estrutura básica do engineering plan
       if (!engineeringPlan.rootStructure || !engineeringPlan.buildPhases) {
         // Log detalhado para debug

@@ -16,7 +16,11 @@ import { SharedUniversalPromptsProvider } from '../../providers/shared-universal
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateBackendRequestDto, GenerateBackendResponseDto } from '../../../domain/dtos/generate-backend.dto';
 import { GenerateFrontendUseCase } from './generate-frontend.use-case';
+import { GenerateUIUseCase } from './generate-ui.use-case';
+import { GenerateIntegrationUseCase } from './generate-integration.use-case';
 import { needsContext } from '../../providers/context-needs-helper';
+import { executeConcurrently, groupByDependencyLevel } from '../../../shared/utils/concurrent-executor';
+import { StructureValidator } from '../../../shared/utils/structure-validator';
 
 export interface GenerateBackendRequest extends GenerateBackendRequestDto {}
 export interface GenerateBackendResponse extends GenerateBackendResponseDto {}
@@ -36,6 +40,10 @@ export class GenerateBackendUseCase {
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
     @Inject(forwardRef(() => GenerateFrontendUseCase))
     private readonly generateFrontendUseCase: GenerateFrontendUseCase,
+    @Inject(forwardRef(() => GenerateUIUseCase))
+    private readonly generateUIUseCase: GenerateUIUseCase,
+    @Inject(forwardRef(() => GenerateIntegrationUseCase))
+    private readonly generateIntegrationUseCase: GenerateIntegrationUseCase,
   ) {}
 
   async execute(request: GenerateBackendRequest): Promise<GenerateBackendResponse> {
@@ -212,136 +220,194 @@ export class GenerateBackendUseCase {
       let isFirstModule = true;
       let isFirstFile = true;
 
-      // 10. Loop de módulos backend
+      // 10. Gerar módulos backend (paralelizados com limite de concorrência)
       this.logger.log(`Generating ${engineeringPlan.backendModules.length} backend modules...`);
 
-      for (const module of engineeringPlan.backendModules) {
-        const moduleName = module.name;
-        const moduleFiles: BuilderFile[] = [];
+      // Processar módulos em paralelo (com limite de concorrência)
+      const moduleResults = await executeConcurrently(
+        engineeringPlan.backendModules,
+        async (module: any, moduleIndex) => {
+          const moduleName = (module as any).name;
+          const moduleFiles: BuilderFile[] = [];
+          let moduleTokensUsed = 0;
+          let moduleLinesOfCode = 0;
 
-        this.logger.log(`Generating module: ${moduleName}`);
+          this.logger.log(`Generating module: ${moduleName}`);
 
-        // Ordenar arquivos por prioridade e dependências
-        const sortedFiles = this.sortFilesByDependencies(module.files || []);
+          // Ordenar arquivos por prioridade e dependências
+          const sortedFiles = this.sortFilesByDependencies((module as any).files || []);
 
-        // Gerar cada arquivo do módulo
-        for (const fileItem of sortedFiles) {
-          const filePath = fileItem.path;
-          const description = fileItem.description || '';
-          const fileType = this.detectFileType(filePath, fileItem.type);
-          const dependencies = fileItem.dependencies || [];
+          // Agrupar arquivos por nível de dependência
+          const dependencyBatches = groupByDependencyLevel(
+            sortedFiles,
+            (fileItem: any) => fileItem.dependencies || [],
+          );
 
-          if (!filePath) {
-            this.logger.warn(`Skipping file in module ${moduleName}: path não encontrado`);
-            continue;
-          }
+          // Processar cada batch sequencialmente, mas arquivos dentro do batch em paralelo
+          for (let batchIndex = 0; batchIndex < dependencyBatches.length; batchIndex++) {
+            const batch = dependencyBatches[batchIndex];
+            const isFirstBatch = batchIndex === 0;
+            const isFirstFileInBatch = isFirstModule && isFirstFile && isFirstBatch;
 
-          try {
-            this.logger.log(`Generating file: ${filePath}`);
+            // Gerar arquivos do batch em paralelo
+            const fileResults = await executeConcurrently(
+              batch,
+              async (fileItem: any, fileIndexInBatch) => {
+                const filePath = fileItem.path;
+                const description = fileItem.description || '';
+                const fileType = this.detectFileType(filePath, fileItem.type);
+                const dependencies = fileItem.dependencies || [];
 
-            // Apply needsContext() to determine if we should pass context
-            const shouldIncludeContext = needsContext(filePath, fileType);
-            const contextToPass = shouldIncludeContext && (isFirstModule && isFirstFile)
-              ? {
-                  requirements: context.requirements,
-                  architecture: context.architecture,
+                if (!filePath) {
+                  throw new Error('path não encontrado');
                 }
-              : undefined;
 
-            // Extract only relevant module/file data instead of full engineering plan
-            const moduleData = {
-              name: module.name,
-              description: module.description,
-              files: module.files?.map((f: any) => ({ path: f.path, type: f.type, description: f.description })),
-            };
+                this.logger.log(`Generating file: ${filePath}`);
 
-            const fileItemAny = fileItem as any;
-            const fileData = fileType === 'controller' && fileItemAny.endpoints
-              ? { endpoints: fileItemAny.endpoints }
-              : fileType === 'service' && fileItemAny.methods
-              ? { methods: fileItemAny.methods }
-              : fileType === 'repository' && fileItemAny.methods
-              ? { methods: fileItemAny.methods, entity: fileItemAny.entity }
-              : fileType === 'dto' && fileItemAny.fields
-              ? { fields: fileItemAny.fields, validation: fileItemAny.validation }
-              : undefined;
+                const shouldIncludeContext = needsContext(filePath, fileType);
+                const contextToPass = shouldIncludeContext && isFirstFileInBatch && fileIndexInBatch === 0
+                  ? {
+                      requirements: context.requirements,
+                      architecture: context.architecture,
+                    }
+                  : undefined;
 
-            // Gerar conteúdo usando IA
-            const filePrompt = this.xyronPrompts.buildBackendFilePrompt(
-              filePath,
-              description,
-              project.name,
-              project.stackType,
-              project.framework || 'nestjs',
-              project.language || 'typescript',
-              moduleName,
-              fileType,
-              dependencies,
-              existingFilePaths,
-              moduleData,
-              fileData,
-              contextToPass,
+                const moduleData = {
+                  name: (module as any).name,
+                  description: (module as any).description,
+                  files: (module as any).files?.map((f: any) => ({ path: f.path, type: f.type, description: f.description })),
+                };
+
+                const fileItemAny = fileItem as any;
+                const fileData = fileType === 'controller' && fileItemAny.endpoints
+                  ? { endpoints: fileItemAny.endpoints }
+                  : fileType === 'service' && fileItemAny.methods
+                  ? { methods: fileItemAny.methods }
+                  : fileType === 'repository' && fileItemAny.methods
+                  ? { methods: fileItemAny.methods, entity: fileItemAny.entity }
+                  : fileType === 'dto' && fileItemAny.fields
+                  ? { fields: fileItemAny.fields, validation: fileItemAny.validation }
+                  : undefined;
+
+                const filePrompt = this.xyronPrompts.buildBackendFilePrompt(
+                  filePath,
+                  description,
+                  project.name,
+                  project.stackType,
+                  project.framework || 'nestjs',
+                  project.language || 'typescript',
+                  moduleName,
+                  fileType,
+                  dependencies,
+                  existingFilePaths,
+                  moduleData,
+                  fileData,
+                  contextToPass,
+                );
+
+                const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = 
+                  isFirstFileInBatch && fileIndexInBatch === 0
+                    ? [
+                        { role: 'system' as const, content: xyronPersonality },
+                        { role: 'system' as const, content: phaseSystemPrompt },
+                      ]
+                    : [];
+
+                const aiResponse = await aiAdapter.generateText({
+                  prompt: filePrompt,
+                  systemPrompt: isFirstFileInBatch && fileIndexInBatch === 0 ? universalSystemPrompt : undefined,
+                  conversationHistory,
+                  maxTokens: 6000,
+                  model,
+                  temperature: 0.2,
+                  timeout: 120000, // 120s para código
+                });
+
+                const cleanedContent = cleanMarkdownFences(aiResponse.content);
+                const builderFile = BuilderFile.create(
+                  request.projectId,
+                  filePath,
+                  cleanedContent,
+                  AgentTypeEnum.CODE,
+                  true,
+                );
+
+                const savedFile = await this.fileRepository.save(builderFile);
+
+                // Validar estrutura
+                const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+                if (!validation.isValid) {
+                  this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+                }
+
+                this.logger.log(`File ${filePath} generated and saved (tokens: ${aiResponse.tokensUsed}, lines: ${savedFile.linesOfCode})`);
+
+                return {
+                  file: savedFile,
+                  tokensUsed: aiResponse.tokensUsed,
+                  filePath,
+                };
+              },
+              {
+                concurrency: 6, // 6 arquivos simultâneos por batch
+                continueOnError: true,
+              },
             );
 
-            // Pass system prompts and engineering plan only on first iteration
-            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = (isFirstModule && isFirstFile)
-              ? [
-                  { role: 'system' as const, content: xyronPersonality },
-                  { role: 'system' as const, content: phaseSystemPrompt },
-                ]
-              : [];
+            // Processar resultados do batch
+            for (const fileResult of fileResults) {
+              if (fileResult.error) {
+                this.logger.error(`Error generating file: ${fileResult.error.message}`);
+                continue;
+              }
 
-            const aiResponse = await aiAdapter.generateText({
-              prompt: filePrompt,
-              systemPrompt: (isFirstModule && isFirstFile) ? universalSystemPrompt : undefined,
-              conversationHistory,
-              maxTokens: 6000, // Backend files podem ser maiores
-              model, // Claude Sonnet 4.5 para código
-              temperature: 0.2,
-            });
+              if (fileResult.result) {
+                moduleFiles.push(fileResult.result.file);
+                moduleTokensUsed += fileResult.result.tokensUsed;
+                moduleLinesOfCode += fileResult.result.file.linesOfCode;
+                existingFilePaths.push(fileResult.result.filePath);
+              }
+            }
 
             if (isFirstFile) isFirstFile = false;
-
-            totalTokensUsed += aiResponse.tokensUsed;
-            this.logger.log(`File ${filePath} generated (tokens: ${aiResponse.tokensUsed})`);
-
-            // Limpar markdown fences do conteúdo gerado
-            const cleanedContent = cleanMarkdownFences(aiResponse.content);
-
-            // Criar BuilderFile
-            const builderFile = BuilderFile.create(
-              request.projectId,
-              filePath,
-              cleanedContent,
-              AgentTypeEnum.CODE,
-              true,
-            );
-
-            // Salvar arquivo
-            const savedFile = await this.fileRepository.save(builderFile);
-            moduleFiles.push(savedFile);
-            existingFilePaths.push(filePath); // Adicionar à lista de existentes
-            totalLinesOfCode += savedFile.linesOfCode;
-
-            this.logger.log(`File saved: ${savedFile.id} (${savedFile.linesOfCode} lines)`);
-
-            // TODO: Emitir progresso real-time
-          } catch (fileError) {
-            this.logger.error(`Error generating file ${filePath}: ${fileError.message}`, fileError.stack);
-            // Continuar com próximo arquivo mesmo se um falhar
           }
-        }
 
-        if (moduleFiles.length > 0) {
-          generatedModules.push({
-            name: moduleName,
-            files: moduleFiles,
-          });
           this.logger.log(`Module ${moduleName} completed: ${moduleFiles.length} files generated`);
+
+          return {
+            moduleName,
+            files: moduleFiles,
+            tokensUsed: moduleTokensUsed,
+            linesOfCode: moduleLinesOfCode,
+          };
+        },
+        {
+          concurrency: 4, // 4 módulos simultâneos
+          continueOnError: true,
+          onProgress: (completed, total) => {
+            this.logger.log(`Module progress: ${completed}/${total} modules completed`);
+          },
+        },
+      );
+
+      // Processar resultados dos módulos
+      for (const moduleResult of moduleResults) {
+        if (moduleResult.error) {
+          this.logger.error(`Error generating module: ${moduleResult.error.message}`);
+          continue;
         }
 
-        isFirstModule = false;
+        if (moduleResult.result) {
+          generatedModules.push({
+            name: moduleResult.result.moduleName,
+            files: moduleResult.result.files,
+          });
+          totalTokensUsed += moduleResult.result.tokensUsed;
+          totalLinesOfCode += moduleResult.result.linesOfCode;
+        }
       }
+
+      if (isFirstModule) isFirstModule = false;
 
       // 11. Construir fileTree atualizado
       const allFiles = await this.fileRepository.findByProjectId(request.projectId);
@@ -393,26 +459,98 @@ export class GenerateBackendUseCase {
       await this.projectRepository.update(project);
       this.logger.log(`Project progress updated to 70%: ${project.id}`);
 
-      // 15. Chamar automaticamente o GenerateFrontendUseCase para iniciar fase 3
-      this.logger.log('Calling GenerateFrontendUseCase to begin Phase 3 (Frontend Core)...');
-      const frontendResult = await this.generateFrontendUseCase.execute({
-        projectId: request.projectId,
-        codeRunId: codeRun.id,
-      });
+      // 15. Chamar Frontend e UI em paralelo após Backend
+      this.logger.log('Calling GenerateFrontendUseCase and GenerateUIUseCase in parallel (Phase 3 & 4)...');
+      const [frontendResult, uiResult] = await Promise.all([
+        this.generateFrontendUseCase.execute({
+          projectId: request.projectId,
+          codeRunId: codeRun.id,
+        }),
+        this.generateUIUseCase.execute({
+          projectId: request.projectId,
+          codeRunId: codeRun.id,
+        }),
+      ]);
 
       if (!frontendResult.success) {
         this.logger.error(`GenerateFrontendUseCase failed: ${frontendResult.error}`);
         throw new Error(`Erro ao gerar frontend: ${frontendResult.error}`);
       }
 
+      if (!uiResult.success) {
+        this.logger.error(`GenerateUIUseCase failed: ${uiResult.error}`);
+        throw new Error(`Erro ao gerar UI: ${uiResult.error}`);
+      }
+
       this.logger.log(
-        `Phase 3 (Frontend Core) completed: ${frontendResult.pages?.length || 0} pages, ${frontendResult.components?.length || 0} components generated`,
+        `Phase 3 (Frontend) completed: ${frontendResult.pages?.length || 0} pages, ${frontendResult.components?.length || 0} components`,
+      );
+      this.logger.log(
+        `Phase 4 (UI) completed: ${uiResult.primitives?.length || 0} primitives, ${uiResult.components?.length || 0} components`,
       );
 
-      // 16. Disparar evento build.phase.4.start
-      // O evento será disparado pelo GenerateFrontendUseCase
+      // Atualizar progress para 80% (Frontend + UI completos)
+      project.progress = 80;
+      await this.projectRepository.update(project);
+      this.logger.log(`Project progress updated to 80%: ${project.id}`);
+
+      // 16. Garantir que o snapshot tenha ambas as fases marcadas como completas
+      // (resolvendo race condition quando ambos atualizam em paralelo)
+      const finalSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
+      if (!finalSnapshot) {
+        throw new Error('Snapshot ativo não encontrado após Frontend e UI completarem.');
+      }
+
+      const currentAgentState = finalSnapshot.agentState || {};
+      
+      // Merge do agentState garantindo que ambas as fases estejam completas
+      const mergedAgentState = {
+        ...currentAgentState,
+        // Garantir Phase 3 (Frontend) está completa
+        phase3Completed: true,
+        phase3PagesCount: frontendResult.pages?.length || 0,
+        phase3ComponentsCount: frontendResult.components?.length || 0,
+        phase3HooksCount: frontendResult.hooks?.length || 0,
+        phase3ProvidersCount: frontendResult.providers?.length || 0,
+        phase3CompletedAt: new Date().toISOString(),
+        // Garantir Phase 4 (UI) está completa
+        phase4Completed: true,
+        phase4TokensCount: uiResult.tokens?.files?.length || 0,
+        phase4PrimitivesCount: uiResult.primitives?.length || 0,
+        phase4ComponentsCount: uiResult.components?.length || 0,
+        phase4LayoutsCount: uiResult.layouts?.length || 0,
+        phase4AnimationsCount: uiResult.animations?.length || 0,
+        phase4CompletedAt: new Date().toISOString(),
+      };
+
+      // Atualizar snapshot com agentState merged
+      finalSnapshot.agentState = mergedAgentState;
+      await this.snapshotRepository.update(finalSnapshot);
+      
       this.logger.log(
-        `✅ Phase 3 completed. build.phase.4.start will be dispatched by GenerateFrontendUseCase for project: ${request.projectId}`,
+        `Snapshot agentState merged and updated: phase3Completed=${mergedAgentState.phase3Completed}, phase4Completed=${mergedAgentState.phase4Completed}`,
+      );
+
+      // 17. Chamar GenerateIntegrationUseCase após garantir snapshot atualizado
+      this.logger.log('Calling GenerateIntegrationUseCase to begin Phase 5 (Integration & Runtime Binding)...');
+      const integrationResult = await this.generateIntegrationUseCase.execute({
+        projectId: request.projectId,
+        codeRunId: codeRun.id,
+      });
+
+      if (!integrationResult.success) {
+        this.logger.error(`GenerateIntegrationUseCase failed: ${integrationResult.error}`);
+        throw new Error(`Erro ao gerar integração: ${integrationResult.error}`);
+      }
+
+      this.logger.log(
+        `🎉 Phase 5 (Integration & Runtime Binding) completed! Project is now COMPLETE and ready to run.`,
+      );
+
+      // 17. Disparar evento build.completed
+      // O evento será disparado pelo GenerateIntegrationUseCase
+      this.logger.log(
+        `✅ Phase 5 completed. build.completed will be dispatched by GenerateIntegrationUseCase for project: ${request.projectId}`,
       );
 
       // 16. Retornar resposta

@@ -55,11 +55,16 @@ export class PhysicalBuildUseCase {
         throw new Error('Projeto não encontrado');
       }
 
-      // Aceitar TESTING ou COMPLETED (fluxo automático pode chamar quando está em TESTING)
-      // O projeto pode estar em TESTING quando chamado automaticamente após FASE 5
-      this.logger.log(`Project status: ${project.status} (accepting TESTING or COMPLETED)`);
-      if (project.status !== ProjectStatusEnum.COMPLETED && project.status !== ProjectStatusEnum.TESTING) {
-        throw new Error(`Projeto não está em status válido para build. Status atual: ${project.status}. Esperado: COMPLETED ou TESTING`);
+      // Aceitar CODING (com progress 100%), TESTING ou COMPLETED
+      // O fluxo automático pode chamar quando está em CODING com progress 100% (pulando TESTING)
+      this.logger.log(`Project status: ${project.status}, progress: ${project.progress}%`);
+      const isValidStatus = 
+        project.status === ProjectStatusEnum.COMPLETED || 
+        project.status === ProjectStatusEnum.TESTING ||
+        (project.status === ProjectStatusEnum.CODING && project.progress === 100); // Aceitar CODING com 100% de progresso
+      
+      if (!isValidStatus) {
+        throw new Error(`Projeto não está em status válido para build. Status atual: ${project.status}, Progress: ${project.progress}%. Esperado: COMPLETED, TESTING, ou CODING com progress 100%`);
       }
 
       // Buscar snapshot final
@@ -80,6 +85,12 @@ export class PhysicalBuildUseCase {
 
       // 2. Criar diretório físico isolado
       this.logger.log(`Creating project directory: ${projectPath}`);
+      
+      // GARANTIR que o diretório base existe primeiro
+      // Isso é importante porque os.tmpdir() pode retornar um caminho que ainda não existe
+      await FileSystemUtils.ensureDirectoryExists(this.buildBasePath);
+      this.logger.log(`Base directory ensured: ${this.buildBasePath}`);
+      
       await FileSystemUtils.removeDirectory(projectPath); // Cleanup if exists
       await FileSystemUtils.createProjectStructure(projectPath);
 
@@ -98,7 +109,10 @@ export class PhysicalBuildUseCase {
       let restoredCount = 0;
       for (const file of files) {
         try {
-          const filePath = path.join(projectPath, file.path);
+          // file.path sempre começa com / (normalizado pelo FilePath)
+          // Precisamos remover o / inicial para que path.join funcione corretamente
+          const relativePath = file.path.startsWith('/') ? file.path.slice(1) : file.path;
+          const filePath = path.join(projectPath, relativePath);
           await FileSystemUtils.writeFile(filePath, file.content);
           restoredCount++;
 

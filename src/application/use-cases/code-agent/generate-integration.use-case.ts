@@ -20,6 +20,9 @@ import { GenerateIntegrationRequestDto, GenerateIntegrationResponseDto } from '.
 import { needsContext } from '../../providers/context-needs-helper';
 import { forwardRef, Inject } from '@nestjs/common';
 import { PhysicalBuildUseCase } from '../physical-build/physical-build.use-case';
+import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
+import { buildContextPackage } from '../../../shared/utils/context-package-builder';
+import { StructureValidator } from '../../../shared/utils/structure-validator';
 
 export interface GenerateIntegrationRequest extends GenerateIntegrationRequestDto {}
 export interface GenerateIntegrationResponse extends GenerateIntegrationResponseDto {}
@@ -85,6 +88,43 @@ export class GenerateIntegrationUseCase {
       } catch (parseError) {
         throw new Error(`Erro ao parsear engineering-plan.json: ${parseError.message}`);
       }
+
+      // Helper functions para construir caminhos baseados no projectStructure
+      const getFrontendLibPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.frontend?.lib || 'frontend/src/lib/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
+
+      const getFrontendMiddlewarePath = (): string => {
+        const frontendRoot = engineeringPlan?.projectStructure?.frontend?.root || 'frontend/';
+        const normalizedBase = frontendRoot.endsWith('/') ? frontendRoot : `${frontendRoot}/`;
+        return `${normalizedBase}src/middleware.ts`;
+      };
+
+      const getFrontendMockPath = (subpath: string): string => {
+        const frontendRoot = engineeringPlan?.projectStructure?.frontend?.root || 'frontend/';
+        const normalizedBase = frontendRoot.endsWith('/') ? frontendRoot : `${frontendRoot}/`;
+        return `${normalizedBase}src/mock/${subpath}`;
+      };
+
+      const getBackendInfraPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.backend?.infra || 'backend/src/infra/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
+
+      const getBackendModulesPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.backend?.modules || 'backend/src/modules/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
+
+      const getUIPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.frontend?.ui || 'frontend/src/ui/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
 
       // 5. Validar que todas as fases anteriores foram concluídas (ou puladas, se aplicável)
       const activeSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
@@ -160,248 +200,224 @@ export class GenerateIntegrationUseCase {
       const cliFiles: BuilderFile[] = [];
       const documentationFiles: BuilderFile[] = [];
       let totalTokensUsed = 0;
-      let isFirstFile = true;
 
-      // 8. Gerar infraestrutura
+      // 8. Gerar infraestrutura em paralelo (primeiro sequencial, demais paralelos)
       this.logger.log('Generating infrastructure files...');
 
-      // Dockerfile backend
-      try {
-        const dockerfileBackendPath = 'backend/Dockerfile';
-        if (!existingFilePaths.includes(dockerfileBackendPath)) {
-          const prompt = this.xyronPrompts.buildDockerfileBackendPrompt(
-            dockerfileBackendPath,
+      const infrastructureItems = [
+        {
+          path: 'backend/Dockerfile',
+          type: 'backend' as const,
+          generate: () => this.xyronPrompts.buildDockerfileBackendPrompt(
+            'backend/Dockerfile',
             project.name,
             project.framework || 'nestjs',
-          );
-
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
-            conversationHistory,
-            maxTokens: 2000,
-            temperature: 0.2,
-            model,
-          });
-
-          isFirstFile = false;
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            dockerfileBackendPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          infrastructureFiles.push(savedFile);
-          existingFilePaths.push(dockerfileBackendPath);
-
-          this.logger.log(`Dockerfile backend generated (tokens: ${aiResponse.tokensUsed})`);
-        }
-      } catch (error) {
-        this.logger.error(`Error generating Dockerfile backend: ${error.message}`, error.stack);
-      }
-
-      // Dockerfile frontend
-      try {
-        const dockerfileFrontendPath = 'frontend/Dockerfile';
-        if (!existingFilePaths.includes(dockerfileFrontendPath)) {
-          const prompt = this.hektorPrompts.buildDockerfileFrontendPrompt(
-            dockerfileFrontendPath,
+          ),
+          maxTokens: 2000,
+          personality: xyronPersonality,
+        },
+        {
+          path: 'frontend/Dockerfile',
+          type: 'frontend' as const,
+          generate: () => this.hektorPrompts.buildDockerfileFrontendPrompt(
+            'frontend/Dockerfile',
             project.name,
             'nextjs',
-          );
-
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: hektorPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
-            conversationHistory,
-            maxTokens: 2000,
-            temperature: 0.2,
-            model,
-          });
-
-          if (isFirstFile) isFirstFile = false;
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            dockerfileFrontendPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          infrastructureFiles.push(savedFile);
-          existingFilePaths.push(dockerfileFrontendPath);
-
-          this.logger.log(`Dockerfile frontend generated (tokens: ${aiResponse.tokensUsed})`);
-        }
-      } catch (error) {
-        this.logger.error(`Error generating Dockerfile frontend: ${error.message}`, error.stack);
-      }
-
-      // docker-compose.yml
-      try {
-        const dockerComposePath = 'docker-compose.yml';
-        if (!existingFilePaths.includes(dockerComposePath)) {
-          const prompt = this.xyronPrompts.buildDockerComposePrompt(
-            dockerComposePath,
+          ),
+          maxTokens: 2000,
+          personality: hektorPersonality,
+        },
+        {
+          path: 'docker-compose.yml',
+          type: 'backend' as const,
+          generate: () => this.xyronPrompts.buildDockerComposePrompt(
+            'docker-compose.yml',
             project.name,
-            3001, // backend port
-            3000, // frontend port
-            5432, // db port
-          );
-
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
-            conversationHistory,
-            maxTokens: 2500,
-            temperature: 0.2,
-            model,
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            dockerComposePath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          infrastructureFiles.push(savedFile);
-          existingFilePaths.push(dockerComposePath);
-
-          this.logger.log(`docker-compose.yml generated (tokens: ${aiResponse.tokensUsed})`);
-        }
-      } catch (error) {
-        this.logger.error(`Error generating docker-compose.yml: ${error.message}`, error.stack);
-      }
-
-      // .env.example
-      try {
-        const envExamplePath = '.env.example';
-        if (!existingFilePaths.includes(envExamplePath)) {
-          const prompt = this.xyronPrompts.buildEnvExamplePrompt(
-            envExamplePath,
+            3001,
+            3000,
+            5432,
+          ),
+          maxTokens: 2500,
+          personality: xyronPersonality,
+        },
+        {
+          path: '.env.example',
+          type: 'backend' as const,
+          generate: () => this.xyronPrompts.buildEnvExamplePrompt(
+            '.env.example',
             project.name,
             'http://localhost:3001',
             'http://localhost:3000',
-          );
+          ),
+          maxTokens: 1500,
+          personality: xyronPersonality,
+        },
+      ].filter(item => !existingFilePaths.includes(item.path));
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
+      // Gerar primeiro arquivo sequencialmente
+      if (infrastructureItems.length > 0) {
+        const firstItem = infrastructureItems[0];
+        const remainingItems = infrastructureItems.slice(1);
+
+        try {
+          const prompt = firstItem.generate();
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: firstItem.personality },
+            { role: 'system' as const, content: integrationSystemPrompt },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
             prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            systemPrompt: universalSystemPrompt,
             conversationHistory,
-            maxTokens: 1500,
+            maxTokens: firstItem.maxTokens,
             temperature: 0.2,
             model,
+            timeout: 120000, // 120s para código
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
 
           const file = BuilderFile.create(
             request.projectId,
-            envExamplePath,
+            firstItem.path,
             cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
 
           const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
           infrastructureFiles.push(savedFile);
-          existingFilePaths.push(envExamplePath);
+          existingFilePaths.push(firstItem.path);
 
-          this.logger.log(`.env.example generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`${firstItem.path} generated (tokens: ${aiResponse.tokensUsed})`);
+        } catch (error) {
+          this.logger.error(`Error generating ${firstItem.path}: ${error.message}`, error.stack);
         }
-      } catch (error) {
-        this.logger.error(`Error generating .env.example: ${error.message}`, error.stack);
+
+        // Gerar demais arquivos em paralelo
+        if (remainingItems.length > 0) {
+          const infrastructureResults = await executeConcurrently(
+            remainingItems,
+            async (item) => {
+              const prompt = item.generate();
+
+              const aiResponse = await aiAdapter.generateText({
+                prompt,
+                systemPrompt: undefined,
+                conversationHistory: [],
+                maxTokens: item.maxTokens,
+                temperature: 0.2,
+                model,
+                timeout: 120000, // 120s para código
+              });
+
+              const file = BuilderFile.create(
+                request.projectId,
+                item.path,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+              existingFilePaths.push(item.path);
+
+              this.logger.log(`${item.path} generated (tokens: ${aiResponse.tokensUsed})`);
+
+              return {
+                file: savedFile,
+                tokensUsed: aiResponse.tokensUsed,
+              };
+            },
+            {
+              concurrency: 4,
+              continueOnError: true,
+            },
+          );
+
+          for (const result of infrastructureResults) {
+            if (result.error) {
+              this.logger.error(`Error generating infrastructure file: ${result.error.message}`);
+              continue;
+            }
+
+            if (result.result) {
+              infrastructureFiles.push(result.result.file);
+              totalTokensUsed += result.result.tokensUsed;
+            }
+          }
+        }
       }
 
-      // 9. Gerar middlewares backend
+      // 9. Gerar middlewares backend em paralelo (primeiro sequencial, demais paralelos)
       this.logger.log('Generating backend middlewares...');
       const backendMiddlewareTypes = [
         { name: 'LoggerMiddleware', description: 'Log de requests com timestamp e método HTTP' },
         { name: 'RequestIdMiddleware', description: 'Adiciona request ID único a cada request' },
-      ];
+      ].filter(m => !existingFilePaths.includes(getBackendInfraPath(`middlewares/${m.name.toLowerCase()}.ts`)));
 
-      let isFirstMiddleware = true;
+      // Preparar system prompts
+      const backendSystemPrompts = {
+        universal: universalSystemPrompt,
+        personality: xyronPersonality,
+        phase: integrationSystemPrompt,
+      };
 
-      for (const middleware of backendMiddlewareTypes) {
+      // Separar primeiro middleware
+      const firstMiddleware = backendMiddlewareTypes[0];
+      const remainingMiddlewares = backendMiddlewareTypes.slice(1);
+
+      // Gerar primeiro sequencialmente
+      if (firstMiddleware) {
         try {
-          const middlewarePath = `src/infra/middlewares/${middleware.name.toLowerCase()}.ts`;
-          if (existingFilePaths.includes(middlewarePath)) {
-            continue;
-          }
-
+          const middlewarePath = getBackendInfraPath(`middlewares/${firstMiddleware.name.toLowerCase()}.ts`);
           const prompt = this.xyronPrompts.buildBackendMiddlewarePrompt(
             middlewarePath,
-            middleware.name,
-            middleware.description,
+            firstMiddleware.name,
+            firstMiddleware.description,
             project.name,
           );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
+          const contextPackage = buildContextPackage(
+            'middleware',
+            middlewarePath,
+            project,
+            null,
+            context,
+            backendSystemPrompts,
+            prompt,
+            model,
+          );
+
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: contextPackage.system.personality },
+            { role: 'system' as const, content: contextPackage.system.phase },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            prompt: contextPackage.prompt,
+            systemPrompt: contextPackage.system.universal,
             conversationHistory,
             maxTokens: 2000,
             temperature: 0.2,
-            model,
+            model: contextPackage.model,
+            timeout: 120000, // 120s para código
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
-
           const file = BuilderFile.create(
             request.projectId,
             middlewarePath,
@@ -411,157 +427,322 @@ export class GenerateIntegrationUseCase {
           );
 
           const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
           existingFilePaths.push(middlewarePath);
 
           backendMiddlewares.push({
-            name: middleware.name,
+            name: firstMiddleware.name,
             files: [savedFile],
           });
 
-          this.logger.log(`Backend middleware ${middleware.name} generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`Backend middleware ${firstMiddleware.name} generated (tokens: ${aiResponse.tokensUsed})`);
         } catch (error) {
-          this.logger.error(`Error generating backend middleware ${middleware.name}: ${error.message}`, error.stack);
+          this.logger.error(`Error generating first backend middleware: ${error.message}`, error.stack);
         }
       }
 
-      // 10. Gerar middleware frontend
-      this.logger.log('Generating frontend middleware...');
-      try {
-        const frontendMiddlewarePath = 'src/middleware.ts';
-        if (!existingFilePaths.includes(frontendMiddlewarePath)) {
-          const prompt = this.hektorPrompts.buildFrontendMiddlewarePrompt(
-            frontendMiddlewarePath,
-            project.name,
+      // Gerar demais middlewares em paralelo COM system prompts
+      if (remainingMiddlewares.length > 0) {
+        const middlewareResults = await executeConcurrently(
+          remainingMiddlewares,
+          async (middleware) => {
+            const middlewarePath = getBackendInfraPath(`middlewares/${middleware.name.toLowerCase()}.ts`);
+            const prompt = this.xyronPrompts.buildBackendMiddlewarePrompt(
+              middlewarePath,
+              middleware.name,
+              middleware.description,
+              project.name,
+            );
+
+            const contextPackage = buildContextPackage(
+              'middleware',
+              middlewarePath,
+              project,
+              null,
+              context,
+              backendSystemPrompts,
+              prompt,
+              model,
+            );
+
+            // SYSTEM PROMPTS para todos
+            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+              { role: 'system' as const, content: contextPackage.system.personality },
+              { role: 'system' as const, content: contextPackage.system.phase },
+            ];
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt: contextPackage.prompt,
+              systemPrompt: contextPackage.system.universal,  // SEMPRE passar
+              conversationHistory,  // SEMPRE passar
+              maxTokens: 2000,
+              temperature: 0.2,
+              model: contextPackage.model,
+              timeout: 120000, // 120s para código
+            });
+
+            const file = BuilderFile.create(
+              request.projectId,
+              middlewarePath,
+              cleanMarkdownFences(aiResponse.content),
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+            existingFilePaths.push(middlewarePath);
+
+            this.logger.log(`Backend middleware ${middleware.name} generated (tokens: ${aiResponse.tokensUsed})`);
+
+            return {
+              name: middleware.name,
+              file: savedFile,
+              tokensUsed: aiResponse.tokensUsed,
+            };
+          },
+          {
+            concurrency: 2,
+            continueOnError: true,
+            maxRetries: 3,
+            retryDelayMs: 1000,
+          },
+        );
+
+        // Processar resultados
+        for (const result of middlewareResults) {
+          if (result.error) {
+            this.logger.error(`Error generating backend middleware: ${result.error.message}`);
+            continue;
+          }
+
+          if (result.result) {
+            backendMiddlewares.push({
+              name: result.result.name,
+              files: [result.result.file],
+            });
+            totalTokensUsed += result.result.tokensUsed;
+          }
+        }
+      }
+
+      // 10. Gerar operações independentes em paralelo (Frontend Middleware, API Client, Mock Runtime, CLI)
+      this.logger.log('Generating independent operations in parallel...');
+
+      // Preparar system prompts para operações frontend
+      const frontendSystemPrompts = {
+        universal: universalSystemPrompt,
+        personality: hektorPersonality,
+        phase: integrationSystemPrompt,
+      };
+
+      // Preparar operações independentes
+      const independentOperations = [
+        {
+          name: 'Frontend Middleware',
+          path: getFrontendMiddlewarePath(),
+          generate: () => this.hektorPrompts.buildFrontendMiddlewarePrompt(getFrontendMiddlewarePath(), project.name),
+          systemPrompts: frontendSystemPrompts,
+          maxTokens: 2000,
+          resultArray: frontendMiddlewares,
+          resultKey: 'NextMiddleware',
+        },
+        {
+          name: 'API Client',
+          path: getFrontendLibPath('api.ts'),
+          generate: () => this.hektorPrompts.buildAPIClientPrompt(getFrontendLibPath('api.ts'), project.name, backendEndpoints, 'http://localhost:3001'),
+          systemPrompts: frontendSystemPrompts,
+          maxTokens: 5000,
+          resultArray: apiClientFiles,
+          resultKey: null,
+        },
+        {
+          name: 'Mock Runtime',
+          path: getFrontendMockPath('runtime.ts'),
+          generate: () => this.hektorPrompts.buildMockRuntimePrompt(getFrontendMockPath('runtime.ts'), project.name, backendEndpoints),
+          systemPrompts: frontendSystemPrompts,
+          maxTokens: 4000,
+          resultArray: mockRuntimeFiles,
+          resultKey: null,
+        },
+        {
+          name: 'CLI',
+          path: 'zhex-cli.ts',
+          generate: () => this.xyronPrompts.buildCLIPrompt('zhex-cli.ts', project.name),
+          systemPrompts: {
+            universal: universalSystemPrompt,
+            personality: xyronPersonality,
+            phase: integrationSystemPrompt,
+          },
+          maxTokens: 3000,
+          resultArray: cliFiles,
+          resultKey: null,
+        },
+      ].filter(op => !existingFilePaths.includes(op.path));
+
+      // Primeira operação: sequencial (para system prompts)
+      if (independentOperations.length > 0) {
+        const firstOp = independentOperations[0];
+        const remainingOps = independentOperations.slice(1);
+
+        try {
+          const prompt = firstOp.generate();
+          const contextPackage = buildContextPackage(
+            firstOp.name.toLowerCase().includes('cli') ? 'cli' : 'middleware',
+            firstOp.path,
+            project,
+            null,
+            { ...context, backendEndpoints },
+            firstOp.systemPrompts,
+            prompt,
+            model,
           );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: hektorPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: contextPackage.system.personality },
+            { role: 'system' as const, content: contextPackage.system.phase },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
+            prompt: contextPackage.prompt,
+            systemPrompt: contextPackage.system.universal,
             conversationHistory,
-            maxTokens: 2000,
+            maxTokens: firstOp.maxTokens,
             temperature: 0.2,
-            model,
+            model: contextPackage.model,
+            timeout: 120000, // 120s para código
           });
 
-          if (isFirstFile) isFirstFile = false;
-
           totalTokensUsed += aiResponse.tokensUsed;
-
           const file = BuilderFile.create(
             request.projectId,
-            frontendMiddlewarePath,
+            firstOp.path,
             cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
 
           const savedFile = await this.fileRepository.save(file);
-          existingFilePaths.push(frontendMiddlewarePath);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+          existingFilePaths.push(firstOp.path);
 
-          frontendMiddlewares.push({
-            name: 'NextMiddleware',
-            files: [savedFile],
-          });
+          if (firstOp.resultKey) {
+            (firstOp.resultArray as Array<{ name: string; files: BuilderFile[] }>).push({
+              name: firstOp.resultKey,
+              files: [savedFile],
+            });
+          } else {
+            (firstOp.resultArray as BuilderFile[]).push(savedFile);
+          }
 
-          this.logger.log(`Frontend middleware generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`${firstOp.name} generated (tokens: ${aiResponse.tokensUsed})`);
+        } catch (error) {
+          this.logger.error(`Error generating ${firstOp.name}: ${error.message}`, error.stack);
         }
-      } catch (error) {
-        this.logger.error(`Error generating frontend middleware: ${error.message}`, error.stack);
-      }
 
-      // 11. Gerar API Client
-      this.logger.log('Generating API client...');
-      try {
-        const apiClientPath = 'src/lib/api.ts';
-        if (!existingFilePaths.includes(apiClientPath)) {
-          const prompt = this.hektorPrompts.buildAPIClientPrompt(
-            apiClientPath,
-            project.name,
-            backendEndpoints,
-            'http://localhost:3001',
+        // Gerar demais operações em paralelo COM system prompts
+        if (remainingOps.length > 0) {
+          const opResults = await executeConcurrently(
+            remainingOps,
+            async (op) => {
+              const prompt = op.generate();
+              const contextPackage = buildContextPackage(
+                op.name.toLowerCase().includes('cli') ? 'cli' : op.name.toLowerCase().includes('api') ? 'api' : 'middleware',
+                op.path,
+                project,
+                null,
+                { ...context, backendEndpoints },
+                op.systemPrompts,
+                prompt,
+                model,
+              );
+
+              // SYSTEM PROMPTS para todos
+              const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+                { role: 'system' as const, content: contextPackage.system.personality },
+                { role: 'system' as const, content: contextPackage.system.phase },
+              ];
+
+              const aiResponse = await aiAdapter.generateText({
+                prompt: contextPackage.prompt,
+                systemPrompt: contextPackage.system.universal,  // SEMPRE passar
+                conversationHistory,  // SEMPRE passar
+                maxTokens: op.maxTokens,
+                temperature: 0.2,
+                model: contextPackage.model,
+                timeout: 120000, // 120s para código
+              });
+
+              const file = BuilderFile.create(
+                request.projectId,
+                op.path,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+              existingFilePaths.push(op.path);
+
+              this.logger.log(`${op.name} generated (tokens: ${aiResponse.tokensUsed})`);
+
+              return {
+                name: op.name,
+                file: savedFile,
+                tokensUsed: aiResponse.tokensUsed,
+                resultArray: op.resultArray,
+                resultKey: op.resultKey,
+              };
+            },
+            {
+              concurrency: 4,
+              continueOnError: true,
+              maxRetries: 3,
+              retryDelayMs: 1000,
+            },
           );
 
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system' as const, content: hektorPersonality },
-              { role: 'system' as const, content: integrationSystemPrompt },
-            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-            maxTokens: 5000,
-            model,
-            temperature: 0.2,
-          });
+          // Processar resultados
+          for (const result of opResults) {
+            if (result.error) {
+              this.logger.error(`Error generating independent operation: ${result.error.message}`);
+              continue;
+            }
 
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            apiClientPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          apiClientFiles.push(savedFile);
-          existingFilePaths.push(apiClientPath);
-
-          this.logger.log(`API client generated (tokens: ${aiResponse.tokensUsed})`);
+            if (result.result) {
+              if (result.result.resultKey) {
+                (result.result.resultArray as Array<{ name: string; files: BuilderFile[] }>).push({
+                  name: result.result.resultKey,
+                  files: [result.result.file],
+                });
+              } else {
+                (result.result.resultArray as BuilderFile[]).push(result.result.file);
+              }
+              totalTokensUsed += result.result.tokensUsed;
+            }
+          }
         }
-      } catch (error) {
-        this.logger.error(`Error generating API client: ${error.message}`, error.stack);
-      }
-
-      // 12. Gerar Mock Runtime
-      this.logger.log('Generating mock runtime...');
-      try {
-        const mockRuntimePath = 'src/mock/runtime.ts';
-        if (!existingFilePaths.includes(mockRuntimePath)) {
-          const prompt = this.hektorPrompts.buildMockRuntimePrompt(
-            mockRuntimePath,
-            project.name,
-            backendEndpoints,
-          );
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system' as const, content: hektorPersonality },
-              { role: 'system' as const, content: integrationSystemPrompt },
-            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-            maxTokens: 4000,
-            temperature: 0.2,
-            model,
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            mockRuntimePath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          mockRuntimeFiles.push(savedFile);
-          existingFilePaths.push(mockRuntimePath);
-
-          this.logger.log(`Mock runtime generated (tokens: ${aiResponse.tokensUsed})`);
-        }
-      } catch (error) {
-        this.logger.error(`Error generating mock runtime: ${error.message}`, error.stack);
       }
 
       // 13. Gerar smoke tests backend
@@ -569,7 +750,7 @@ export class GenerateIntegrationUseCase {
       if (backendEndpoints.length > 0) {
         // Gerar teste para health endpoint
         try {
-          const healthTestPath = 'src/health/health.controller.spec.ts';
+          const healthTestPath = getBackendModulesPath('health/health.controller.spec.ts');
           if (!existingFilePaths.includes(healthTestPath)) {
             const prompt = this.xyronPrompts.buildBackendSmokeTestPrompt(
               healthTestPath,
@@ -588,6 +769,7 @@ export class GenerateIntegrationUseCase {
               maxTokens: 1500,
               temperature: 0.2,
               model,
+              timeout: 120000, // 120s para código
             });
 
             totalTokensUsed += aiResponse.tokensUsed;
@@ -601,6 +783,12 @@ export class GenerateIntegrationUseCase {
             );
 
             const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
             backendTests.push({
               name: 'HealthController',
               files: [savedFile],
@@ -613,169 +801,158 @@ export class GenerateIntegrationUseCase {
         }
       }
 
-      // 14. Gerar smoke tests frontend
-      this.logger.log('Generating frontend smoke tests...');
-      const frontendComponents = ['Button', 'Input', 'Card'];
-      for (const componentName of frontendComponents) {
-        try {
-          const testPath = `src/ui/primitives/${componentName.toLowerCase()}.test.tsx`;
-          if (existingFilePaths.includes(testPath)) {
+      // 14. Gerar smoke tests frontend em paralelo
+      this.logger.log('Generating frontend smoke tests in parallel...');
+      const frontendComponents = ['Button', 'Input', 'Card']
+        .filter(componentName => !existingFilePaths.includes(getUIPath(`primitives/${componentName.toLowerCase()}.test.tsx`)));
+
+      if (frontendComponents.length > 0) {
+        const testResults = await executeConcurrently(
+          frontendComponents,
+          async (componentName) => {
+            const testPath = getUIPath(`primitives/${componentName.toLowerCase()}.test.tsx`);
+
+            const prompt = this.hektorPrompts.buildFrontendSmokeTestPrompt(
+              testPath,
+              componentName,
+              project.name,
+            );
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt,
+              systemPrompt: undefined,
+              conversationHistory: [],
+              maxTokens: 1500,
+              temperature: 0.2,
+              model,
+              timeout: 120000, // 120s para código
+            });
+
+            const file = BuilderFile.create(
+              request.projectId,
+              testPath,
+              cleanMarkdownFences(aiResponse.content),
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+
+            this.logger.log(`Frontend smoke test for ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
+
+            return {
+              name: componentName,
+              file: savedFile,
+              tokensUsed: aiResponse.tokensUsed,
+            };
+          },
+          {
+            concurrency: 3,
+            continueOnError: true,
+          },
+        );
+
+        for (const result of testResults) {
+          if (result.error) {
+            this.logger.warn(`Error generating frontend smoke test: ${result.error.message}`);
             continue;
           }
 
-          const prompt = this.hektorPrompts.buildFrontendSmokeTestPrompt(
-            testPath,
-            componentName,
-            project.name,
-          );
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system' as const, content: hektorPersonality },
-              { role: 'system' as const, content: integrationSystemPrompt },
-            ] as Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
-            maxTokens: 1500,
-            temperature: 0.2,
-            model,
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            testPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          frontendTests.push({
-            name: componentName,
-            files: [savedFile],
-          });
-
-          this.logger.log(`Frontend smoke test for ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
-        } catch (error) {
-          this.logger.warn(`Error generating frontend smoke test for ${componentName}: ${error.message}`);
+          if (result.result) {
+            frontendTests.push({
+              name: result.result.name,
+              files: [result.result.file],
+            });
+            totalTokensUsed += result.result.tokensUsed;
+          }
         }
       }
 
-      // 15. Gerar CLI
-      this.logger.log('Generating CLI...');
-      try {
-        const cliPath = 'zhex-cli.ts';
-        if (!existingFilePaths.includes(cliPath)) {
-          const prompt = this.xyronPrompts.buildCLIPrompt(
-            cliPath,
-            project.name,
-          );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = (isFirstFile || isFirstMiddleware)
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: (isFirstFile || isFirstMiddleware) ? universalSystemPrompt : undefined,
-            conversationHistory,
-            maxTokens: 3000,
-            temperature: 0.2,
-            model,
-          });
-
-          if (isFirstFile) isFirstFile = false;
-          if (isFirstMiddleware) isFirstMiddleware = false;
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            cliPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          cliFiles.push(savedFile);
-          existingFilePaths.push(cliPath);
-
-          this.logger.log(`CLI generated (tokens: ${aiResponse.tokensUsed})`);
-        }
-      } catch (error) {
-        this.logger.error(`Error generating CLI: ${error.message}`, error.stack);
-      }
-
-      // 16. Gerar documentação
-      this.logger.log('Generating documentation...');
-      const docTypes: Array<'architecture' | 'endpoints' | 'components' | 'runtime' | 'ui-system'> = [
-        'architecture',
-        'endpoints',
-        'components',
+      // 16. Gerar documentação (apenas runtime e ui-system, removendo architecture/endpoints/components que são redundantes)
+      this.logger.log('Generating documentation (runtime and ui-system only)...');
+      const allDocTypes: Array<'runtime' | 'ui-system'> = [
         'runtime',
         'ui-system',
       ];
+      const docTypes = allDocTypes.filter((docType): docType is 'runtime' | 'ui-system' => 
+        !existingFilePaths.includes(`docs/${docType}.md`)
+      );
 
-      for (const docType of docTypes) {
-        try {
-          const docPath = `docs/${docType}.md`;
-          if (existingFilePaths.includes(docPath)) {
+      if (docTypes.length > 0) {
+        const docResults = await executeConcurrently(
+          docTypes,
+          async (docType) => {
+            const docPath = `docs/${docType}.md`;
+
+            const prompt = this.xyronPrompts.buildDocumentationPrompt(
+              docPath,
+              docType,
+              project.name,
+              engineeringPlan,
+              {
+                requirements: context.requirements,
+                design: context.design,
+                architecture: context.architecture,
+              },
+            );
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt,
+              systemPrompt: undefined,
+              conversationHistory: [],
+              maxTokens: 4000,
+              temperature: 0.3,
+              model,
+              timeout: 120000, // 120s para código
+            });
+
+            const file = BuilderFile.create(
+              request.projectId,
+              docPath,
+              cleanMarkdownFences(aiResponse.content),
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedFile = await this.fileRepository.save(file);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+          }
+            existingFilePaths.push(docPath);
+
+            this.logger.log(`Documentation ${docType}.md generated (tokens: ${aiResponse.tokensUsed})`);
+
+            return {
+              file: savedFile,
+              tokensUsed: aiResponse.tokensUsed,
+            };
+          },
+          {
+            concurrency: 2,
+            continueOnError: true,
+          },
+        );
+
+        for (const result of docResults) {
+          if (result.error) {
+            this.logger.warn(`Error generating documentation: ${result.error.message}`);
             continue;
           }
 
-          const prompt = this.xyronPrompts.buildDocumentationPrompt(
-            docPath,
-            docType,
-            project.name,
-            engineeringPlan,
-            {
-              requirements: context.requirements,
-              design: context.design,
-              architecture: context.architecture,
-            },
-          );
-
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstFile
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: integrationSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt,
-            systemPrompt: isFirstFile ? universalSystemPrompt : undefined,
-            conversationHistory,
-            maxTokens: 4000,
-            temperature: 0.3,
-            model,
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const file = BuilderFile.create(
-            request.projectId,
-            docPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedFile = await this.fileRepository.save(file);
-          documentationFiles.push(savedFile);
-          existingFilePaths.push(docPath);
-
-          this.logger.log(`Documentation ${docType}.md generated (tokens: ${aiResponse.tokensUsed})`);
-        } catch (error) {
-          this.logger.warn(`Error generating documentation ${docType}: ${error.message}`);
+          if (result.result) {
+            documentationFiles.push(result.result.file);
+            totalTokensUsed += result.result.tokensUsed;
+          }
         }
       }
 
@@ -797,26 +974,62 @@ export class GenerateIntegrationUseCase {
       this.logger.log(`CodeRun marked as COMPLETED: ${codeRun.id}`);
 
       // 20. Atualizar projeto diretamente para COMPLETED (pulando TESTING)
-      // O PhysicalBuildUseCase será chamado automaticamente após isso
+      // IMPORTANTE: Atualizar ANTES de chamar PhysicalBuildUseCase para evitar erro de validação
       const completedStatus = ProjectStatusEnum.COMPLETED;
       
-      // Tenta transicionar diretamente para COMPLETED
-      if (project.statusObject.canTransitionTo(new ProjectStatus(completedStatus))) {
-        project.status = completedStatus;
-      } else {
-        // Se não pode transicionar diretamente, força para COMPLETED (projeto está completo)
-        this.logger.warn(`Cannot transition directly to COMPLETED. Current status: ${project.status}. Forcing completion.`);
-        // Usa o setter que valida transição, mas se falhar, loga o aviso
-        try {
+      // Como CODING não pode transicionar diretamente para COMPLETED (só para TESTING),
+      // vamos usar uma abordagem diferente: atualizar diretamente no banco via repository
+      // ou forçar a transição usando reflection/private access
+      this.logger.log(`Current project status: ${project.status}. Attempting to transition to COMPLETED...`);
+      
+      // Tentar transição normal primeiro
+      let transitionSucceeded = false;
+      try {
+        if (project.statusObject.canTransitionTo(new ProjectStatus(completedStatus))) {
           project.status = completedStatus;
-        } catch (error) {
-          this.logger.warn(`Status transition failed: ${error.message}. Project will remain in ${project.status} but progress is 100%.`);
+          transitionSucceeded = true;
+        } else {
+          // Se não pode transicionar, vamos usar uma abordagem alternativa:
+          // Atualizar diretamente via repository usando update direto do status
+          this.logger.warn(`Cannot transition directly from ${project.status} to COMPLETED. Using repository update...`);
+          
+          // Atualizar progress primeiro
+          project.progress = 100;
+          await this.projectRepository.update(project);
+          
+          // Agora atualizar status diretamente no banco (bypassando validação de transição)
+          // Isso requer acesso direto ao repository ou uma atualização forçada
+          // Por enquanto, vamos tentar atualizar o projeto completo e depois recarregar
+          const projectToUpdate = await this.projectRepository.findById(request.projectId);
+          if (projectToUpdate) {
+            // Usar uma atualização direta que bypassa a validação
+            // Como o setter valida, vamos precisar de uma forma alternativa
+            // Por enquanto, vamos deixar o projeto em CODING mas com progress 100%
+            // e o PhysicalBuildUseCase deve aceitar CODING também
+            this.logger.warn(`Status transition blocked. Project will remain in ${projectToUpdate.status} but progress is 100%. PhysicalBuildUseCase should accept CODING status.`);
+          }
         }
+      } catch (error) {
+        this.logger.warn(`Status transition failed: ${error.message}. Project will remain in ${project.status} but progress is 100%.`);
       }
       
-      project.progress = 100;
-      await this.projectRepository.update(project);
-      this.logger.log(`Project marked as COMPLETED: ${project.id}, progress: 100%`);
+      if (transitionSucceeded) {
+        project.progress = 100;
+        await this.projectRepository.update(project);
+        this.logger.log(`Project marked as COMPLETED: ${project.id}, progress: 100%`);
+      } else {
+        // Se não conseguiu transicionar, pelo menos atualizar progress
+        project.progress = 100;
+        await this.projectRepository.update(project);
+        this.logger.log(`Project progress updated to 100%: ${project.id}, but status remains ${project.status}`);
+      }
+
+      // Recarregar projeto do banco para garantir que temos o estado mais recente
+      const updatedProject = await this.projectRepository.findById(request.projectId);
+      if (!updatedProject) {
+        throw new Error('Projeto não encontrado após atualização');
+      }
+      this.logger.log(`Project reloaded from DB - Status: ${updatedProject.status}, Progress: ${updatedProject.progress}%`);
 
       // 21. Criar snapshot final (v2.3.5)
       const phase5FilesCount =

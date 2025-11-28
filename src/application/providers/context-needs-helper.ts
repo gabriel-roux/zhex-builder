@@ -34,7 +34,12 @@ export function needsContext(filePath: string, fileType?: string): boolean {
     pathLower.includes('/components/') ||
     pathLower.includes('theme-provider') ||
     pathLower.includes('theme.tsx') ||
-    (pathLower.includes('/ui/') && !pathLower.includes('/tokens/') && !pathLower.includes('/icons/'))
+    (pathLower.includes('/ui/') && !pathLower.includes('/tokens/') && !pathLower.includes('/icons/')) ||
+    // API Client e Mock Runtime precisam de contexto de backendEndpoints
+    pathLower.includes('/lib/api.ts') ||
+    pathLower.includes('/api.ts') ||
+    pathLower.includes('/mock/runtime.ts') ||
+    pathLower.includes('/mock/runtime.tsx')
   ) {
     return true;
   }

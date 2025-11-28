@@ -28,7 +28,7 @@ export interface AIGenerateTextResponse {
  */
 @Injectable()
 export abstract class AIAdapter {
-  protected readonly timeout: number = 60000; // 60s default timeout
+  protected readonly timeout: number = 120000; // 120s para código (era 60s)
   protected readonly maxRetries: number = 3;
   protected readonly defaultModel: string;
   protected readonly defaultMaxTokens: number = 4000;

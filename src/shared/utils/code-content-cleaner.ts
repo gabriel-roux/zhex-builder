@@ -29,6 +29,43 @@ export function cleanMarkdownFences(content: string): string {
   // Clean up any extra whitespace at the beginning/end
   cleaned = cleaned.trim();
 
+  // GARANTIR que a primeira linha não seja vazia ou removida incorretamente
+  // Se a primeira linha está vazia após limpeza, pode ter sido removida incorretamente
+  let lines = cleaned.split('\n');
+  if (lines.length > 0) {
+    // Remover apenas linhas vazias do início, mas preservar a primeira linha não-vazia
+    let firstNonEmptyIndex = 0;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].trim().length > 0) {
+        firstNonEmptyIndex = i;
+        break;
+      }
+    }
+    // Se encontrou uma linha não-vazia, usar a partir dela
+    if (firstNonEmptyIndex > 0) {
+      lines = lines.slice(firstNonEmptyIndex);
+      cleaned = lines.join('\n');
+    }
+  }
+
+  // CORRIGIR imports incompletos (linhas que parecem imports mas não têm "import")
+  // Detecta padrões como: "React from 'react'" ou "{ useState } from 'react'"
+  const fixedLines = lines.map((line, index) => {
+    const trimmed = line.trim();
+    // Apenas corrigir nas primeiras 10 linhas (provavelmente são imports)
+    if (index < 10 && trimmed && !trimmed.startsWith('import') && !trimmed.startsWith('export') && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+      // Verifica se parece um import: contém "from" e aspas
+      if (/from\s+['"]/.test(trimmed)) {
+        return line.replace(/^(\s*)/, `$1import `);
+      }
+    }
+    return line;
+  });
+  cleaned = fixedLines.join('\n');
+
+  // Garantir que não removemos a primeira linha não-vazia
+  cleaned = cleaned.trimStart();
+
   return cleaned;
 }
 

@@ -168,7 +168,7 @@ export class BuilderEventListeners implements OnModuleInit {
         physicalBuildUseCase,
       );
 
-      // 7. GenerateUIUseCase (depende de GenerateIntegrationUseCase)
+      // 7. GenerateUIUseCase (não depende mais de GenerateIntegrationUseCase)
       const generateUIUseCase = new GenerateUIUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -178,10 +178,9 @@ export class BuilderEventListeners implements OnModuleInit {
         this.aiAdapterFactory,
         this.hektorPrompts,
         this.sharedUniversalPrompts,
-        generateIntegrationUseCase,
       );
 
-      // 8. GenerateFrontendUseCase (depende de GenerateUIUseCase)
+      // 8. GenerateFrontendUseCase (não depende mais de GenerateUIUseCase)
       const generateFrontendUseCase = new GenerateFrontendUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -191,10 +190,9 @@ export class BuilderEventListeners implements OnModuleInit {
         this.aiAdapterFactory,
         this.hektorPrompts,
         this.sharedUniversalPrompts,
-        generateUIUseCase,
       );
 
-      // 9. GenerateBackendUseCase (depende de GenerateFrontendUseCase)
+      // 9. GenerateBackendUseCase (depende de GenerateFrontendUseCase, GenerateUIUseCase e GenerateIntegrationUseCase)
       const generateBackendUseCase = new GenerateBackendUseCase(
         this.projectRepository,
         this.contextRepository,
@@ -205,6 +203,8 @@ export class BuilderEventListeners implements OnModuleInit {
         this.xyronPrompts,
         this.sharedUniversalPrompts,
         generateFrontendUseCase,
+        generateUIUseCase,
+        generateIntegrationUseCase,
       );
 
       const generateRootStructureUseCase = new GenerateRootStructureUseCase(

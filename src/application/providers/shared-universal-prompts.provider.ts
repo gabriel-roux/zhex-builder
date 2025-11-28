@@ -127,7 +127,19 @@ CONTRATOS ENTRE AGENTES:
 - XYRON gera backend seguindo engineering-plan.json
 - HEKTOR gera frontend seguindo engineering-plan.json
 - Ambos devem manter consistência entre camadas
-- Integração frontend ↔ backend deve seguir o engineering-plan.json`;
+- Integração frontend ↔ backend deve seguir o engineering-plan.json
+
+ESTRUTURA CANÔNICA (OBRIGATÓRIA):
+- backend/src/**  → NestJS
+- frontend/src/** → Next.js
+- frontend/src/ui/** → Design System
+- backend/prisma/schema.prisma → Prisma (único local)
+- infra/** → DevOps
+- docs/** → documentação
+
+IMPORTS:
+- Frontend: @/components, @/ui, @/hooks, @/lib
+- Backend: @backend/modules, @backend/infra, @backend/db`;
   }
 }
 

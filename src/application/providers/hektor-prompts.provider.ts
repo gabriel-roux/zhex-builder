@@ -188,6 +188,8 @@ ${design ? `\nDESIGN:\n${design.substring(0, 2000)}...\n` : ''}`;
       description?: string;
       route?: string;
       components?: string[];
+      componentPaths?: Record<string, string>; // Paths dos componentes (name -> path)
+      componentProps?: Record<string, string>; // Props dos componentes já gerados
     },
     context?: {
       requirements?: string;
@@ -206,13 +208,106 @@ ${design ? `\nDESIGN:\n${design.substring(0, 2000)}...\n` : ''}`;
     const pageDataSection = pageData
       ? `\nDADOS DA PÁGINA:\n${JSON.stringify({ description: pageData.description, route: pageData.route, components: pageData.components }, null, 2)}\n`
       : '';
+
+    // Seção de props dos componentes (OBRIGATÓRIO PASSAR TODAS AS PROPS)
+    const componentPropsSection = pageData?.componentProps && Object.keys(pageData.componentProps).length > 0
+      ? `
+PROPS DOS COMPONENTES (OBRIGATÓRIO PASSAR TODAS AS PROPS OBRIGATÓRIAS):
+${Object.entries(pageData.componentProps).map(([componentName, propsInterface]) => {
+        // Extrair nomes das props da interface
+        const propNames: string[] = [];
+        const propsMatches = propsInterface.matchAll(/(\w+)(?:\??)\s*:/g);
+        for (const match of propsMatches) {
+          propNames.push(match[1]);
+        }
+        
+        return `
+${componentName}:
+${propsInterface}
+
+IMPORTANTE: Ao usar <${componentName} />, você DEVE passar TODAS as props obrigatórias definidas acima.
+Props opcionais (marcadas com ?) podem ser omitidas, mas props obrigatórias DEVEM ser passadas.
+
+Exemplo de uso CORRETO:
+<${componentName} 
+  ${propNames.map(prop => `${prop}="valor apropriado ao contexto da página"`).join('\n  ')}
+/>
+
+Exemplo ERRADO (NUNCA faça isso):
+<${componentName} />
+`;
+      }).join('\n')}
+`
+      : '';
     
     // Pass context only if needed
     const contextSection = shouldIncludeContext && context
       ? `${context.requirements ? `\nREQUIREMENTS:\n${context.requirements}\n` : ''}${context.design ? `\nDESIGN:\n${context.design}\n` : ''}`
       : '';
 
-    return `Gere o conteúdo completo da página Next.js 15 localizada em "${filePath}".
+    // Detectar se é layout (route === 'root' ou filePath inclui layout.tsx)
+    const isLayout = route === 'root' || filePath.includes('layout.tsx');
+    
+    // Instruções específicas para layout
+    const layoutInstructions = isLayout
+      ? `
+INSTRUÇÕES ESPECÍFICAS PARA LAYOUT:
+- Este é o Root Layout do Next.js 15
+- Export default function RootLayout({ children }: { children: React.ReactNode })
+- Wrap children com providers necessários (ThemeProvider, QueryProvider, etc.)
+- Inclua metadata export para SEO
+- Inclua fontes e estilos globais (import './globals.css')
+- NÃO use "use client" no layout raiz (é Server Component)
+- Estrutura HTML semântica (html, body)
+- Meta tags apropriadas
+- NÃO passe context.design para layout (não precisa)
+
+IMPORTANTE SOBRE globals.css:
+- O arquivo globals.css DEVE conter as diretivas do Tailwind:
+  @tailwind base;
+  @tailwind components;
+  @tailwind utilities;
+- Se o globals.css ainda não existe, ele será gerado automaticamente com essas diretivas
+`
+      : '';
+
+    // Instruções de imports DINÂMICOS baseados no engineering plan
+    const importInstructions = components.length > 0
+      ? `
+IMPORTS DINÂMICOS PARA COMPONENTES:
+- O path de cada componente é definido no engineering-plan.json
+- Se o componente está na mesma pasta da página (sections/), use import relativo: import ComponentName from './sections/ComponentName'
+- Se o componente está em outra pasta, use o path completo do engineering plan
+- IMPORTANTE: Componentes são export default, então use import SEM chaves { }
+- Exemplo CORRETO (mesma pasta): import CheckoutSection from './sections/CheckoutSection'
+- Exemplo CORRETO (outra pasta): import HeroSection from '@/components/HeroSection' (se definido assim no plan)
+- Exemplo ERRADO: import { HeroSection } from "@/components/HeroSection"; (NUNCA faça isso)
+- NUNCA assuma um path fixo - sempre consulte o engineering plan para o path correto
+
+${pageData?.componentPaths ? `
+PATHS DOS COMPONENTES (do engineering plan):
+${Object.entries(pageData.componentPaths).map(([name, path]) => `- ${name}: ${path}`).join('\n')}
+` : ''}
+
+USO OBRIGATÓRIO DE COMPONENTES COM PROPS:
+- SEMPRE passe TODAS as props obrigatórias ao usar um componente
+- NUNCA use componentes sem props: <HeroSection /> (ERRADO - componente não funcionará)
+- SEMPRE passe props com valores apropriados: <HeroSection title="..." description="..." /> (CORRETO)
+- Use valores apropriados baseados no contexto da página, descrição e requirements
+- Props opcionais (marcadas com ? na interface) podem ser omitidas, mas props obrigatórias DEVEM ser passadas
+- Exemplo correto de uso:
+  <HeroSection 
+    title="Bem-vindo ao nosso produto"
+    description="Descrição do produto aqui"
+    ctaText="Começar agora"
+  />
+- Exemplo ERRADO (NUNCA faça isso):
+  <HeroSection />
+- Se você não souber quais props passar, consulte o componente gerado ou use valores padrão apropriados ao contexto
+`
+      : '';
+
+    return `Gere o conteúdo completo da ${isLayout ? 'página de layout' : 'página'} Next.js 15 localizada em "${filePath}".
 
 ROTA: ${route}
 DESCRIÇÃO:
@@ -220,11 +315,14 @@ ${description}
 ${componentsList}
 ${endpointsList}
 ${pageDataSection}
+${componentPropsSection}
 ${contextSection}
+${layoutInstructions}
+${importInstructions}
 REQUISITOS:
 - Use Server Component por padrão (sem "use client" a menos que necessário)
-- Carregue dados usando fetch() do backend
-- Forneça fallback UI (loading, error)
+${isLayout ? '' : '- Carregue dados usando fetch() do backend'}
+${isLayout ? '' : '- Forneça fallback UI (loading, error)'}
 - Renderize componentes definidos
 - Inclua meta tags apropriadas
 - Estrutura SEO-friendly
@@ -232,12 +330,19 @@ REQUISITOS:
 - Responsivo e mobile-friendly
 
 ESTRUTURA ESPERADA:
-- Export default function Page()
-- Metadata export (se necessário)
-- Data fetching com fetch()
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+${isLayout ? '- Metadata export (obrigatório para layout)' : '- Metadata export (se necessário)'}
+- Export default function ${isLayout ? 'RootLayout' : 'Page'}()
+${isLayout ? '- Providers wrapping children' : '- Data fetching com fetch()'}
 - Renderização de componentes
-- Error handling
-- Loading states
+${isLayout ? '' : '- Error handling'}
+${isLayout ? '' : '- Loading states'}
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente/página
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -276,6 +381,7 @@ ${description}
 ${depsList}
 ${contextSection}
 REQUISITOS:
+- OBRIGATÓRIO: PRIMEIRA LINHA deve ser "use client" (todos os componentes são client components)
 - Siga princípios de atomic design
 - NÃO tenha lógica de negócio dentro do componente
 - Receba dados através de props
@@ -283,21 +389,37 @@ REQUISITOS:
 - Deve ser totalmente tipado com TypeScript interfaces
 - Deve incluir atributos aria-* para acessibilidade
 - Deve ser responsivo e mobile-friendly
-- Use Server Component por padrão
-- Use "use client" apenas se precisar de interatividade (onClick, useState, etc.)
 - Props devem ser tipadas com interface
 - Export default o componente
 
-ESTRUTURA ESPERADA:
-- Interface para props
-- Componente funcional tipado
-- JSX com acessibilidade
-- Estilos inline ou CSS modules (conforme padrão do projeto)
+ESTRUTURA ESPERADA (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: "use client"
+2. Segunda linha: Imports
+3. Interface para props
+4. Componente funcional tipado
+5. JSX com acessibilidade
+6. Estilos inline ou CSS modules (conforme padrão do projeto)
+
+EXEMPLO DE ESTRUTURA CORRETA:
+"use client"
+
+import React from 'react';
+
+interface ${componentName}Props {
+  // props aqui
+}
+
+export default function ${componentName}({ ...props }: ${componentName}Props) {
+  return (
+    // JSX aqui
+  );
+}
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
 ${CONSISTENCY_RULES}`;
   }
+
 
   /**
    * Build prompt for generating custom React hooks
@@ -333,10 +455,17 @@ REQUISITOS:
 - Retorne objeto tipado: { data, isLoading, error, refetch, ... }
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Import useQuery ou useMutation do React Query
 - Função hook tipada
 - Retorno tipado com { data, isLoading, error, ... }
 - Export default ou named export
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do hook
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
@@ -373,10 +502,17 @@ REQUISITOS:
 - Crie Context e Provider separados (se necessário)
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Context criado com createContext
 - Provider component que wrap children
 - Hook customizado para usar o context (useTheme, useAuth, etc.)
 - TypeScript types para context value
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do provider
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
@@ -599,6 +735,11 @@ REQUISITOS:
 - Exporte objetos tipados para uso em TS
 - Siga a filosofia estética de minimalismo tecnológico premium
 
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (se necessário, SEMPRE comece com imports)
+2. Linhas seguintes: Definições de tokens
+3. NUNCA pule imports na primeira linha se o arquivo precisar deles
+
 ${FORMAT_RULES}
 ${CODE_STANDARDS}`;
   }
@@ -634,11 +775,18 @@ REQUISITOS:
 - Integre com tokens de design
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - ThemeContext criado com createContext
 - ThemeProvider component que wrap children
 - Hook useTheme() para consumir o context
 - Função toggleTheme()
 - Injeção de CSS variables no :root baseado no tema atual
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do provider
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -683,11 +831,18 @@ REQUISITOS:
 - Siga filosofia estética de minimalismo tecnológico premium
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Interface para props
 - Componente funcional tipado
 - Variants usando class-variance ou similar
 - JSX com acessibilidade
 - Export default o componente
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -746,11 +901,18 @@ REQUISITOS:
 - Siga filosofia estética de minimalismo tecnológico premium
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Interface para props
 - Componente funcional tipado
 - Composição de primitives
 - Animações leves
 - Export default o componente
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -792,10 +954,17 @@ REQUISITOS:
 - Use tokens de spacing
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Interface para props
 - Componente funcional tipado
 - Props para customização (maxWidth, padding, gap, etc.)
 - Export default o componente
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -825,10 +994,17 @@ REQUISITOS:
 - Props para controlar duração, delay, easing
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Interface para props
 - Componente funcional tipado
 - Animações com motion components
 - Export default o componente
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
@@ -945,11 +1121,18 @@ REQUISITOS:
 - Compatível com App Router
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Export default function middleware(request: NextRequest)
 - Retorna NextResponse ou redirect
 - Analisa cookies e headers
 - Detecta idioma do usuário
 - Protege rotas se necessário
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do middleware
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
@@ -987,12 +1170,19 @@ REQUISITOS:
 - Export named functions
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Classe ou objeto com métodos para cada endpoint
 - Tipagem completa (Request/Response types)
 - Error handling
 - Retry logic
 - Auth headers injection
 - Base URL configurável
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do API client
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
@@ -1026,11 +1216,18 @@ REQUISITOS:
 - Dados realistas mas fake
 
 ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
 - Funções mock para cada endpoint
 - Dados fake realistas
 - Delay simulado (opcional)
 - Export default object com métodos mock
 - Compatível com API client
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do mock runtime
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
@@ -1068,6 +1265,93 @@ FORMATO DE RESPOSTA:
 Retorne APENAS o código do arquivo, sem markdown, sem explicações adicionais.
 NUNCA inclua markdown fences como \`\`\`typescript, \`\`\`javascript, \`\`\`json, \`\`\` ou qualquer outro tipo de markdown.
 O código deve estar completo, pronto para uso e compilando.`;
+  }
+
+  /**
+   * Build prompt for generating loading.tsx page
+   */
+  buildLoadingPagePrompt(filePath: string, route: string): string {
+    return `Gere um componente de loading para a página ${route} em "${filePath}".
+
+REQUISITOS:
+- Use Next.js 15 loading.tsx pattern
+- Server Component (sem "use client")
+- Mostre um indicador de carregamento apropriado
+- Estilize adequadamente usando Tailwind CSS
+- Acessível (ARIA attributes)
+
+ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+- Export default function Loading()
+- UI de loading com spinner ou skeleton
+- Estilos usando Tailwind CSS
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports)
+2. Linhas seguintes: Código do componente
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
+
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
+  }
+
+  /**
+   * Build prompt for generating error.tsx page
+   */
+  buildErrorPagePrompt(filePath: string, route: string): string {
+    return `Gere um componente de error boundary para Next.js 15 em "${filePath}".
+
+REQUISITOS:
+- Use Next.js 15 error.tsx pattern
+- DEVE ter "use client" no topo (error boundaries precisam ser client components)
+- Export default function Error({ error, reset }: { error: Error & { digest?: string }; reset: () => void })
+- Mostre mensagem de erro amigável
+- Botão para tentar novamente usando reset()
+- Estilize adequadamente usando Tailwind CSS
+- Acessível (ARIA attributes)
+
+ESTRUTURA ESPERADA:
+- PRIMEIRA LINHA: "use client"
+- Segunda linha: Imports
+- Export default function Error()
+- UI de erro com botão de reset
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: "use client"
+2. Segunda linha: Imports (SEMPRE comece com imports após "use client")
+3. Componente Error
+4. NUNCA pule imports
+
+EXEMPLO DE ESTRUTURA CORRETA:
+"use client"
+
+import { useEffect } from 'react';
+import { Button } from '@/ui/primitives/button';
+
+export default function Error({
+  error,
+  reset,
+}: {
+  error: Error & { digest?: string };
+  reset: () => void;
+}) {
+  useEffect(() => {
+    console.error(error);
+  }, [error]);
+
+  return (
+    <div>
+      <h2>Algo deu errado!</h2>
+      <Button onClick={reset}>Tentar novamente</Button>
+    </div>
+  );
+}
+
+${FORMAT_RULES}
+${CODE_STANDARDS}
+${CONSISTENCY_RULES}`;
   }
 }
 

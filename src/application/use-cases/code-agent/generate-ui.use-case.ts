@@ -15,8 +15,9 @@ import { HektorPromptsProvider } from '../../providers/hektor-prompts.provider';
 import { SharedUniversalPromptsProvider } from '../../providers/shared-universal-prompts.provider';
 import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner';
 import { GenerateUIRequestDto, GenerateUIResponseDto } from '../../../domain/dtos/generate-ui.dto';
-import { GenerateIntegrationUseCase } from './generate-integration.use-case';
 import { needsContext } from '../../providers/context-needs-helper';
+import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
+import { StructureValidator } from '../../../shared/utils/structure-validator';
 
 export interface GenerateUIRequest extends GenerateUIRequestDto {}
 export interface GenerateUIResponse extends GenerateUIResponseDto {}
@@ -34,7 +35,6 @@ export class GenerateUIUseCase {
     private readonly aiAdapterFactory: AIAdapterFactory,
     private readonly hektorPrompts: HektorPromptsProvider,
     private readonly sharedUniversalPrompts: SharedUniversalPromptsProvider,
-    private readonly generateIntegrationUseCase: GenerateIntegrationUseCase,
   ) {}
 
   async execute(request: GenerateUIRequest): Promise<GenerateUIResponse> {
@@ -87,6 +87,19 @@ export class GenerateUIUseCase {
         this.logger.warn(`Phase 4 esperada, mas encontrada phase ${phase4.phase}. Continuando...`);
       }
 
+      // Helper functions para construir caminhos baseados no projectStructure
+      const getUIPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.frontend?.ui || 'frontend/src/ui/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
+
+      const getComponentsPath = (subpath: string): string => {
+        const basePath = engineeringPlan?.projectStructure?.frontend?.components || 'frontend/src/components/';
+        const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+        return `${normalizedBase}${subpath}`;
+      };
+
       // 6. Buscar snapshot ativo atual
       const activeSnapshot = await this.snapshotRepository.findActiveSnapshot(request.projectId);
       if (!activeSnapshot) {
@@ -119,84 +132,158 @@ export class GenerateUIUseCase {
       const generatedAnimations: Array<{ name: string; files: BuilderFile[] }> = [];
       let totalTokensUsed = 0;
 
-      // 9. Gerar tokens de design
+      // 9. Gerar tokens de design (primeiro sequencial, demais paralelos)
       this.logger.log('Generating design tokens...');
-      const tokenTypes: Array<'colors' | 'spacing' | 'typography' | 'shadows' | 'radius'> = [
+      const allTokenTypes: Array<'colors' | 'spacing' | 'typography' | 'shadows' | 'radius'> = [
         'colors',
         'spacing',
         'typography',
         'shadows',
         'radius',
       ];
+      const tokenTypes = allTokenTypes.filter((tokenType): tokenType is 'colors' | 'spacing' | 'typography' | 'shadows' | 'radius' => 
+        !existingFilePaths.includes(getUIPath(`tokens/${tokenType}.ts`))
+      );
 
-      let isFirstToken = true;
+      // Gerar primeiro token sequencialmente
+      if (tokenTypes.length > 0) {
+        const firstTokenType = tokenTypes[0];
+        const remainingTokenTypes = tokenTypes.slice(1);
 
-      for (const tokenType of tokenTypes) {
         try {
-          const tokenPath = `src/ui/tokens/${tokenType}.ts`;
-          if (existingFilePaths.includes(tokenPath)) {
-            this.logger.warn(`Token ${tokenType} já existe. Pulando...`);
-            continue;
-          }
-
-          // Apply needsContext() - mathematical tokens don't need context
-          const shouldIncludeContext = needsContext(tokenPath, 'token');
-          const contextToPass = shouldIncludeContext && isFirstToken
+          const firstTokenPath = getUIPath(`tokens/${firstTokenType}.ts`);
+          const shouldIncludeContext = needsContext(firstTokenPath, 'token');
+          const contextToPass = shouldIncludeContext
             ? {
                 design: context.design,
               }
             : undefined;
 
           const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
-            tokenPath,
-            tokenType,
+            firstTokenPath,
+            firstTokenType,
             project.name,
             contextToPass,
           );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstToken
-            ? [
-                { role: 'system' as const, content: hektorPersonality },
-                { role: 'system' as const, content: phaseSystemPrompt },
-              ]
-            : [];
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: hektorPersonality },
+            { role: 'system' as const, content: phaseSystemPrompt },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: tokenPrompt,
-            systemPrompt: isFirstToken ? universalSystemPrompt : undefined,
+            systemPrompt: universalSystemPrompt,
             conversationHistory,
             maxTokens: 3000,
             temperature: 0.2,
             model,
+            timeout: 120000, // 120s para código
           });
-
-          isFirstToken = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
           const tokenFile = BuilderFile.create(
             request.projectId,
-            tokenPath,
+            firstTokenPath,
             cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
 
           const savedTokenFile = await this.fileRepository.save(tokenFile);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedTokenFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedTokenFile.path}:`, validation.errors);
+          }
           tokenFiles.push(savedTokenFile);
-          existingFilePaths.push(tokenPath);
+          existingFilePaths.push(firstTokenPath);
 
-          this.logger.log(`Token ${tokenType} generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`Token ${firstTokenType} generated (tokens: ${aiResponse.tokensUsed})`);
         } catch (tokenError) {
-          this.logger.error(`Error generating token ${tokenType}: ${tokenError.message}`, tokenError.stack);
+          this.logger.error(`Error generating first token ${firstTokenType}: ${tokenError.message}`, tokenError.stack);
+        }
+
+        // Gerar demais tokens em paralelo
+        if (remainingTokenTypes.length > 0) {
+          const tokenResults = await executeConcurrently(
+            remainingTokenTypes,
+            async (tokenType) => {
+              const tokenPath = getUIPath(`tokens/${tokenType}.ts`);
+              const shouldIncludeContext = needsContext(tokenPath, 'token');
+              const contextToPass = shouldIncludeContext
+                ? {
+                    design: context.design,
+                  }
+                : undefined;
+
+              const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
+                tokenPath,
+                tokenType,
+                project.name,
+                contextToPass,
+              );
+
+              const aiResponse = await aiAdapter.generateText({
+                prompt: tokenPrompt,
+                systemPrompt: undefined,
+                conversationHistory: [],
+                maxTokens: 3000,
+                temperature: 0.2,
+                model,
+                timeout: 120000, // 120s para código
+              });
+
+              const tokenFile = BuilderFile.create(
+                request.projectId,
+                tokenPath,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedTokenFile = await this.fileRepository.save(tokenFile);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedTokenFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedTokenFile.path}:`, validation.errors);
+          }
+              existingFilePaths.push(tokenPath);
+
+              this.logger.log(`Token ${tokenType} generated (tokens: ${aiResponse.tokensUsed})`);
+
+              return {
+                file: savedTokenFile,
+                tokensUsed: aiResponse.tokensUsed,
+              };
+            },
+            {
+              concurrency: 6, // Reduzido de 8 para tokens
+              continueOnError: true,
+            },
+          );
+
+          for (const tokenResult of tokenResults) {
+            if (tokenResult.error) {
+              this.logger.error(`Error generating token: ${tokenResult.error.message}`);
+              continue;
+            }
+
+            if (tokenResult.result) {
+              tokenFiles.push(tokenResult.result.file);
+              totalTokensUsed += tokenResult.result.tokensUsed;
+            }
+          }
         }
       }
 
       // 10. Gerar theme provider
       this.logger.log('Generating theme provider...');
       try {
-        const themePath = 'src/ui/theme/theme-provider.tsx';
+        const themePath = getUIPath('theme/theme-provider.tsx');
         if (!existingFilePaths.includes(themePath)) {
           // Theme provider always needs design context
           const shouldIncludeContext = needsContext(themePath, 'theme-provider');
@@ -225,6 +312,7 @@ export class GenerateUIUseCase {
             maxTokens: 4000,
             temperature: 0.2,
             model,
+            timeout: 120000, // 120s para código
           });
 
           totalTokensUsed += aiResponse.tokensUsed;
@@ -238,6 +326,12 @@ export class GenerateUIUseCase {
           );
 
           const savedThemeFile = await this.fileRepository.save(themeFile);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedThemeFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedThemeFile.path}:`, validation.errors);
+          }
           tokenFiles.push(savedThemeFile);
           existingFilePaths.push(themePath);
 
@@ -247,7 +341,7 @@ export class GenerateUIUseCase {
         this.logger.error(`Error generating theme provider: ${themeError.message}`, themeError.stack);
       }
 
-      // 11. Gerar primitives (componentes base)
+      // 11. Gerar primitives em paralelo (primeiro sequencial, demais paralelos)
       this.logger.log('Generating UI primitives...');
       const primitives = [
         { name: 'Button', description: 'Botão reutilizável com variants e sizes' },
@@ -258,299 +352,567 @@ export class GenerateUIUseCase {
         { name: 'Badge', description: 'Badge para labels e status' },
         { name: 'Divider', description: 'Divisor horizontal/vertical' },
         { name: 'Tooltip', description: 'Tooltip com posicionamento' },
-      ];
+      ].filter(primitive => !existingFilePaths.includes(getUIPath(`primitives/${primitive.name.toLowerCase()}.tsx`)));
 
-      let isFirstPrimitive = true;
+      // Gerar primeiro primitive sequencialmente
+      if (primitives.length > 0) {
+        const firstPrimitive = primitives[0];
+        const remainingPrimitives = primitives.slice(1);
 
-      for (const primitive of primitives) {
         try {
-          const primitivePath = `src/ui/primitives/${primitive.name.toLowerCase()}.tsx`;
-          if (existingFilePaths.includes(primitivePath)) {
-            continue;
-          }
-
-          // Apply needsContext() - primitives usually don't need full design context
-          const shouldIncludeContext = needsContext(primitivePath, 'primitive');
-          const contextToPass = shouldIncludeContext && isFirstPrimitive
+          const firstPrimitivePath = getUIPath(`primitives/${firstPrimitive.name.toLowerCase()}.tsx`);
+          const shouldIncludeContext = needsContext(firstPrimitivePath, 'primitive');
+          const contextToPass = shouldIncludeContext
             ? {
                 design: context.design,
               }
             : undefined;
 
           const primitivePrompt = this.hektorPrompts.buildUIPrimitivePrompt(
-            primitivePath,
-            primitive.name,
-            primitive.description,
+            firstPrimitivePath,
+            firstPrimitive.name,
+            firstPrimitive.description,
             project.name,
             contextToPass,
           );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstPrimitive
-            ? [
-                { role: 'system' as const, content: hektorPersonality },
-                { role: 'system' as const, content: phaseSystemPrompt },
-              ]
-            : [];
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: hektorPersonality },
+            { role: 'system' as const, content: phaseSystemPrompt },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: primitivePrompt,
-            systemPrompt: isFirstPrimitive ? universalSystemPrompt : undefined,
+            systemPrompt: universalSystemPrompt,
             conversationHistory,
             maxTokens: 4000,
             temperature: 0.2,
             model,
+            timeout: 120000, // 120s para código
           });
-
-          isFirstPrimitive = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
           const primitiveFile = BuilderFile.create(
             request.projectId,
-            primitivePath,
+            firstPrimitivePath,
             cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
 
           const savedPrimitiveFile = await this.fileRepository.save(primitiveFile);
-          existingFilePaths.push(primitivePath);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedPrimitiveFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedPrimitiveFile.path}:`, validation.errors);
+          }
+          existingFilePaths.push(firstPrimitivePath);
 
           generatedPrimitives.push({
-            name: primitive.name,
+            name: firstPrimitive.name,
             files: [savedPrimitiveFile],
           });
 
-          this.logger.log(`Primitive ${primitive.name} generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`Primitive ${firstPrimitive.name} generated (tokens: ${aiResponse.tokensUsed})`);
         } catch (primitiveError) {
-          this.logger.error(`Error generating primitive ${primitive.name}: ${primitiveError.message}`, primitiveError.stack);
+          this.logger.error(`Error generating first primitive ${firstPrimitive.name}: ${primitiveError.message}`, primitiveError.stack);
         }
-      }
 
-      // 12. Gerar componentes complexos (se especificados no engineeringPlan)
-      if (engineeringPlan.uiComponents && Array.isArray(engineeringPlan.uiComponents)) {
-        this.logger.log(`Generating ${engineeringPlan.uiComponents.length} complex UI components...`);
+        // Gerar demais primitives em paralelo
+        if (remainingPrimitives.length > 0) {
+          const primitiveResults = await executeConcurrently(
+            remainingPrimitives,
+            async (primitive) => {
+              const primitivePath = getUIPath(`primitives/${primitive.name.toLowerCase()}.tsx`);
+              const shouldIncludeContext = needsContext(primitivePath, 'primitive');
+              const contextToPass = shouldIncludeContext
+                ? {
+                    design: context.design,
+                  }
+                : undefined;
 
-        let isFirstComponent = true;
+              const primitivePrompt = this.hektorPrompts.buildUIPrimitivePrompt(
+                primitivePath,
+                primitive.name,
+                primitive.description,
+                project.name,
+                contextToPass,
+              );
 
-        for (const component of engineeringPlan.uiComponents) {
-          const componentName = component.name;
-          const componentPath = component.path || `src/ui/components/${componentName.toLowerCase()}.tsx`;
-          const description = component.description || '';
-          const dependencies = component.dependencies || [];
+              const aiResponse = await aiAdapter.generateText({
+                prompt: primitivePrompt,
+                systemPrompt: undefined,
+                conversationHistory: [],
+                maxTokens: 4000,
+                temperature: 0.2,
+                model,
+                timeout: 120000, // 120s para código
+              });
 
-          if (!componentName) {
-            this.logger.warn(`Skipping component: name não encontrado`);
-            continue;
+              const primitiveFile = BuilderFile.create(
+                request.projectId,
+                primitivePath,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedPrimitiveFile = await this.fileRepository.save(primitiveFile);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedPrimitiveFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedPrimitiveFile.path}:`, validation.errors);
           }
+              existingFilePaths.push(primitivePath);
 
-          try {
-            if (existingFilePaths.includes(componentPath)) {
+              this.logger.log(`Primitive ${primitive.name} generated (tokens: ${aiResponse.tokensUsed})`);
+
+              return {
+                name: primitive.name,
+                file: savedPrimitiveFile,
+                tokensUsed: aiResponse.tokensUsed,
+              };
+            },
+            {
+              concurrency: 6, // Reduzido de 10 para primitives
+              continueOnError: true,
+            },
+          );
+
+          for (const primitiveResult of primitiveResults) {
+            if (primitiveResult.error) {
+              this.logger.error(`Error generating primitive: ${primitiveResult.error.message}`);
               continue;
             }
 
-            // Apply needsContext() - complex components need design context
-            const shouldIncludeContext = needsContext(componentPath, 'component');
-            const contextToPass = shouldIncludeContext && isFirstComponent
-              ? {
-                  design: context.design,
-                }
-              : undefined;
-
-            // Pass only relevant component data
-            const componentData = {
-              description: component.description,
-              props: component.props,
-              dependencies: component.dependencies,
-            };
-
-            const componentPrompt = this.hektorPrompts.buildUIComponentPrompt(
-              componentPath,
-              componentName,
-              description,
-              dependencies,
-              project.name,
-              componentData,
-              contextToPass,
-            );
-
-            // Pass system prompts only on first iteration
-            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstComponent
-              ? [
-                  { role: 'system' as const, content: hektorPersonality },
-                  { role: 'system' as const, content: phaseSystemPrompt },
-                ]
-              : [];
-
-            const aiResponse = await aiAdapter.generateText({
-              prompt: componentPrompt,
-              systemPrompt: isFirstComponent ? universalSystemPrompt : undefined,
-              conversationHistory,
-              maxTokens: 5000,
-              temperature: 0.2,
-              model,
-            });
-
-            isFirstComponent = false;
-
-            totalTokensUsed += aiResponse.tokensUsed;
-
-            const componentFile = BuilderFile.create(
-              request.projectId,
-              componentPath,
-              cleanMarkdownFences(aiResponse.content),
-              AgentTypeEnum.CODE,
-              true,
-            );
-
-            const savedComponentFile = await this.fileRepository.save(componentFile);
-            existingFilePaths.push(componentPath);
-
-            generatedComponents.push({
-              name: componentName,
-              files: [savedComponentFile],
-            });
-
-            this.logger.log(`Component ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
-          } catch (componentError) {
-            this.logger.error(`Error generating component ${componentName}: ${componentError.message}`, componentError.stack);
+            if (primitiveResult.result) {
+              generatedPrimitives.push({
+                name: primitiveResult.result.name,
+                files: [primitiveResult.result.file],
+              });
+              totalTokensUsed += primitiveResult.result.tokensUsed;
+            }
           }
         }
       }
 
-      // 13. Gerar layout system
+      // 12. Gerar componentes complexos em paralelo (se especificados no engineeringPlan)
+      if (engineeringPlan.uiComponents && Array.isArray(engineeringPlan.uiComponents)) {
+          const componentsToGenerate = engineeringPlan.uiComponents
+          .filter(component => {
+            if (!component.name) return false;
+            const componentPath = component.path || getComponentsPath(`${component.name.toLowerCase()}.tsx`);
+            return !existingFilePaths.includes(componentPath);
+          });
+
+        if (componentsToGenerate.length > 0) {
+          this.logger.log(`Generating ${componentsToGenerate.length} complex UI components in parallel...`);
+
+          // Separar primeiro componente dos demais
+          const firstComponent = componentsToGenerate[0];
+          const remainingComponents = componentsToGenerate.slice(1);
+
+          // Gerar primeiro componente sequencialmente
+          if (firstComponent) {
+            const componentName = firstComponent.name;
+            const componentPath = firstComponent.path || getComponentsPath(`${componentName.toLowerCase()}.tsx`);
+            const description = firstComponent.description || '';
+            const dependencies = firstComponent.dependencies || [];
+
+            try {
+              const shouldIncludeContext = needsContext(componentPath, 'component');
+              const contextToPass = shouldIncludeContext
+                ? {
+                    design: context.design,
+                  }
+                : undefined;
+
+              const componentData = {
+                description: firstComponent.description,
+                props: firstComponent.props,
+                dependencies: firstComponent.dependencies,
+              };
+
+              const componentPrompt = this.hektorPrompts.buildUIComponentPrompt(
+                componentPath,
+                componentName,
+                description,
+                dependencies,
+                project.name,
+                componentData,
+                contextToPass,
+              );
+
+              const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+                { role: 'system' as const, content: hektorPersonality },
+                { role: 'system' as const, content: phaseSystemPrompt },
+              ];
+
+              const aiResponse = await aiAdapter.generateText({
+                prompt: componentPrompt,
+                systemPrompt: universalSystemPrompt,
+                conversationHistory,
+                maxTokens: 5000,
+                temperature: 0.2,
+                model,
+                timeout: 120000, // 120s para código
+              });
+
+              totalTokensUsed += aiResponse.tokensUsed;
+
+              const componentFile = BuilderFile.create(
+                request.projectId,
+                componentPath,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedComponentFile = await this.fileRepository.save(componentFile);
+              
+              // Validar estrutura
+              const validation = StructureValidator.validateFile(savedComponentFile.path, engineeringPlan?.projectStructure);
+              if (!validation.isValid) {
+                this.logger.error(`Invalid structure for ${savedComponentFile.path}:`, validation.errors);
+              }
+              existingFilePaths.push(componentPath);
+
+              generatedComponents.push({
+                name: componentName,
+                files: [savedComponentFile],
+              });
+
+              this.logger.log(`Component ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
+            } catch (componentError) {
+              this.logger.error(`Error generating first component ${firstComponent.name}: ${componentError.message}`, componentError.stack);
+            }
+          }
+
+          // Gerar demais componentes em paralelo
+          if (remainingComponents.length > 0) {
+            const componentResults = await executeConcurrently(
+              remainingComponents,
+              async (component: any) => {
+                const componentName = component.name;
+                const componentPath = component.path || getComponentsPath(`${componentName.toLowerCase()}.tsx`);
+                const description = component.description || '';
+                const dependencies = component.dependencies || [];
+
+                const shouldIncludeContext = needsContext(componentPath, 'component');
+                const contextToPass = shouldIncludeContext
+                  ? {
+                      design: context.design,
+                    }
+                  : undefined;
+
+                const componentData = {
+                  description: (component as any).description,
+                  props: (component as any).props,
+                  dependencies: (component as any).dependencies,
+                };
+
+                const componentPrompt = this.hektorPrompts.buildUIComponentPrompt(
+                  componentPath,
+                  componentName,
+                  description,
+                  dependencies,
+                  project.name,
+                  componentData,
+                  contextToPass,
+                );
+
+                const aiResponse = await aiAdapter.generateText({
+                  prompt: componentPrompt,
+                  systemPrompt: undefined,
+                  conversationHistory: [],
+                  maxTokens: 5000,
+                  temperature: 0.2,
+                  model,
+                  timeout: 120000, // 120s para código
+                });
+
+                const componentFile = BuilderFile.create(
+                  request.projectId,
+                  componentPath,
+                  cleanMarkdownFences(aiResponse.content),
+                  AgentTypeEnum.CODE,
+                  true,
+                );
+
+                const savedComponentFile = await this.fileRepository.save(componentFile);
+              
+              // Validar estrutura
+              const validation = StructureValidator.validateFile(savedComponentFile.path, engineeringPlan?.projectStructure);
+              if (!validation.isValid) {
+                this.logger.error(`Invalid structure for ${savedComponentFile.path}:`, validation.errors);
+              }
+                existingFilePaths.push(componentPath);
+
+                this.logger.log(`Component ${componentName} generated (tokens: ${aiResponse.tokensUsed})`);
+
+                return {
+                  name: componentName,
+                  file: savedComponentFile,
+                  tokensUsed: aiResponse.tokensUsed,
+                };
+              },
+              {
+                concurrency: 5,
+                continueOnError: true,
+              },
+            );
+
+            for (const componentResult of componentResults) {
+              if (componentResult.error) {
+                this.logger.error(`Error generating component: ${componentResult.error.message}`);
+                continue;
+              }
+
+              if (componentResult.result) {
+                generatedComponents.push({
+                  name: componentResult.result.name,
+                  files: [componentResult.result.file],
+                });
+                totalTokensUsed += componentResult.result.tokensUsed;
+              }
+            }
+          }
+        }
+      }
+
+      // 13. Gerar layout system em paralelo (primeiro sequencial, demais paralelos)
       this.logger.log('Generating layout system...');
-      let isFirstLayout = true;
       const layouts = [
         { name: 'Container', description: 'Container com max-width e padding responsivo' },
         { name: 'Grid', description: 'Grid system usando CSS Grid' },
         { name: 'Flex', description: 'Flex utilities component' },
         { name: 'Section', description: 'Section wrapper com espaçamento' },
         { name: 'Surface', description: 'Surface component com elevação' },
-      ];
+      ].filter(layout => !existingFilePaths.includes(getUIPath(`layout/${layout.name.toLowerCase()}.tsx`)));
 
-      for (const layout of layouts) {
+      // Gerar primeiro layout sequencialmente
+      if (layouts.length > 0) {
+        const firstLayout = layouts[0];
+        const remainingLayouts = layouts.slice(1);
+
         try {
-          const layoutPath = `src/ui/layout/${layout.name.toLowerCase()}.tsx`;
-          if (existingFilePaths.includes(layoutPath)) {
-            continue;
-          }
-
-          // Apply needsContext() - layouts are complex and need design context
-          const shouldIncludeContext = needsContext(layoutPath, 'layout');
-          const contextToPass = shouldIncludeContext && isFirstLayout
+          const firstLayoutPath = getUIPath(`layout/${firstLayout.name.toLowerCase()}.tsx`);
+          const shouldIncludeContext = needsContext(firstLayoutPath, 'layout');
+          const contextToPass = shouldIncludeContext
             ? {
                 design: context.design,
               }
             : undefined;
 
           const layoutPrompt = this.hektorPrompts.buildUILayoutPrompt(
-            layoutPath,
-            layout.name,
-            layout.description,
+            firstLayoutPath,
+            firstLayout.name,
+            firstLayout.description,
             project.name,
             contextToPass,
           );
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = isFirstLayout
-            ? [
-                { role: 'system' as const, content: hektorPersonality },
-                { role: 'system' as const, content: phaseSystemPrompt },
-              ]
-            : [];
+          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+            { role: 'system' as const, content: hektorPersonality },
+            { role: 'system' as const, content: phaseSystemPrompt },
+          ];
 
           const aiResponse = await aiAdapter.generateText({
             prompt: layoutPrompt,
-            systemPrompt: isFirstLayout ? universalSystemPrompt : undefined,
+            systemPrompt: universalSystemPrompt,
             conversationHistory,
             maxTokens: 3000,
             temperature: 0.2,
             model,
+            timeout: 120000, // 120s para código
           });
-
-          isFirstLayout = false;
 
           totalTokensUsed += aiResponse.tokensUsed;
 
           const layoutFile = BuilderFile.create(
             request.projectId,
-            layoutPath,
+            firstLayoutPath,
             cleanMarkdownFences(aiResponse.content),
             AgentTypeEnum.CODE,
             true,
           );
 
           const savedLayoutFile = await this.fileRepository.save(layoutFile);
-          existingFilePaths.push(layoutPath);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedLayoutFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedLayoutFile.path}:`, validation.errors);
+          }
+          existingFilePaths.push(firstLayoutPath);
 
           generatedLayouts.push({
-            name: layout.name,
+            name: firstLayout.name,
             files: [savedLayoutFile],
           });
 
-          this.logger.log(`Layout ${layout.name} generated (tokens: ${aiResponse.tokensUsed})`);
+          this.logger.log(`Layout ${firstLayout.name} generated (tokens: ${aiResponse.tokensUsed})`);
         } catch (layoutError) {
-          this.logger.error(`Error generating layout ${layout.name}: ${layoutError.message}`, layoutError.stack);
+          this.logger.error(`Error generating first layout ${firstLayout.name}: ${layoutError.message}`, layoutError.stack);
+        }
+
+        // Gerar demais layouts em paralelo
+        if (remainingLayouts.length > 0) {
+          const layoutResults = await executeConcurrently(
+            remainingLayouts,
+            async (layout) => {
+              const layoutPath = getUIPath(`layout/${layout.name.toLowerCase()}.tsx`);
+              const shouldIncludeContext = needsContext(layoutPath, 'layout');
+              const contextToPass = shouldIncludeContext
+                ? {
+                    design: context.design,
+                  }
+                : undefined;
+
+              const layoutPrompt = this.hektorPrompts.buildUILayoutPrompt(
+                layoutPath,
+                layout.name,
+                layout.description,
+                project.name,
+                contextToPass,
+              );
+
+              const aiResponse = await aiAdapter.generateText({
+                prompt: layoutPrompt,
+                systemPrompt: undefined,
+                conversationHistory: [],
+                maxTokens: 3000,
+                temperature: 0.2,
+                model,
+                timeout: 120000, // 120s para código
+              });
+
+              const layoutFile = BuilderFile.create(
+                request.projectId,
+                layoutPath,
+                cleanMarkdownFences(aiResponse.content),
+                AgentTypeEnum.CODE,
+                true,
+              );
+
+              const savedLayoutFile = await this.fileRepository.save(layoutFile);
+          
+          // Validar estrutura
+          const validation = StructureValidator.validateFile(savedLayoutFile.path, engineeringPlan?.projectStructure);
+          if (!validation.isValid) {
+            this.logger.error(`Invalid structure for ${savedLayoutFile.path}:`, validation.errors);
+          }
+              existingFilePaths.push(layoutPath);
+
+              this.logger.log(`Layout ${layout.name} generated (tokens: ${aiResponse.tokensUsed})`);
+
+              return {
+                name: layout.name,
+                file: savedLayoutFile,
+                tokensUsed: aiResponse.tokensUsed,
+              };
+            },
+            {
+              concurrency: 5,
+              continueOnError: true,
+            },
+          );
+
+          for (const layoutResult of layoutResults) {
+            if (layoutResult.error) {
+              this.logger.error(`Error generating layout: ${layoutResult.error.message}`);
+              continue;
+            }
+
+            if (layoutResult.result) {
+              generatedLayouts.push({
+                name: layoutResult.result.name,
+                files: [layoutResult.result.file],
+              });
+              totalTokensUsed += layoutResult.result.tokensUsed;
+            }
+          }
         }
       }
 
-      // 14. Gerar animações (opcional)
-      this.logger.log('Generating animation components...');
+      // 14. Gerar animações em paralelo
+      this.logger.log('Generating animation components in parallel...');
       const animations = [
         { name: 'Fade', description: 'Fade in/out animation' },
         { name: 'Slide', description: 'Slide animation' },
         { name: 'Scale', description: 'Scale animation' },
-      ];
+      ].filter(animation => !existingFilePaths.includes(getUIPath(`animations/${animation.name.toLowerCase()}.tsx`)));
 
-      for (const animation of animations) {
-        try {
-          const animationPath = `src/ui/animations/${animation.name.toLowerCase()}.tsx`;
-          if (existingFilePaths.includes(animationPath)) {
+      if (animations.length > 0) {
+        const animationResults = await executeConcurrently(
+          animations,
+          async (animation) => {
+            const animationPath = getUIPath(`animations/${animation.name.toLowerCase()}.tsx`);
+
+            const animationPrompt = this.hektorPrompts.buildUIAnimationPrompt(
+              animationPath,
+              animation.name,
+              animation.description,
+              project.name,
+            );
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt: animationPrompt,
+              systemPrompt: undefined,
+              conversationHistory: [],
+              maxTokens: 2000,
+              temperature: 0.2,
+              model,
+              timeout: 120000, // 120s para código
+            });
+
+            const animationFile = BuilderFile.create(
+              request.projectId,
+              animationPath,
+              cleanMarkdownFences(aiResponse.content),
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedAnimationFile = await this.fileRepository.save(animationFile);
+            
+            // Validar estrutura
+            const validation = StructureValidator.validateFile(savedAnimationFile.path, engineeringPlan?.projectStructure);
+            if (!validation.isValid) {
+              this.logger.error(`Invalid structure for ${savedAnimationFile.path}:`, validation.errors);
+            }
+            existingFilePaths.push(animationPath);
+
+            this.logger.log(`Animation ${animation.name} generated (tokens: ${aiResponse.tokensUsed})`);
+
+            return {
+              name: animation.name,
+              file: savedAnimationFile,
+              tokensUsed: aiResponse.tokensUsed,
+            };
+          },
+          {
+            concurrency: 6,
+            continueOnError: true,
+          },
+        );
+
+        for (const animationResult of animationResults) {
+          if (animationResult.error) {
+            this.logger.warn(`Error generating animation: ${animationResult.error.message}`);
             continue;
           }
 
-          const animationPrompt = this.hektorPrompts.buildUIAnimationPrompt(
-            animationPath,
-            animation.name,
-            animation.description,
-            project.name,
-          );
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt: animationPrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory: [
-              { role: 'system', content: hektorPersonality },
-              { role: 'system', content: phaseSystemPrompt },
-            ],
-            maxTokens: 2000,
-            temperature: 0.2,
-            model,
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const animationFile = BuilderFile.create(
-            request.projectId,
-            animationPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedAnimationFile = await this.fileRepository.save(animationFile);
-          existingFilePaths.push(animationPath);
-
-          generatedAnimations.push({
-            name: animation.name,
-            files: [savedAnimationFile],
-          });
-
-          this.logger.log(`Animation ${animation.name} generated (tokens: ${aiResponse.tokensUsed})`);
-        } catch (animationError) {
-          this.logger.warn(`Error generating animation ${animation.name}: ${animationError.message}`);
+          if (animationResult.result) {
+            generatedAnimations.push({
+              name: animationResult.result.name,
+              files: [animationResult.result.file],
+            });
+            totalTokensUsed += animationResult.result.tokensUsed;
+          }
         }
       }
 
@@ -614,26 +976,9 @@ export class GenerateUIUseCase {
       await this.projectRepository.update(project);
       this.logger.log(`Project progress updated to 90%: ${project.id}`);
 
-      // 19. Chamar automaticamente o GenerateIntegrationUseCase para iniciar fase 5 (FINAL)
-      this.logger.log('Calling GenerateIntegrationUseCase to begin Phase 5 (Integration & Runtime Binding)...');
-      const integrationResult = await this.generateIntegrationUseCase.execute({
-        projectId: request.projectId,
-        codeRunId: codeRun.id,
-      });
-
-      if (!integrationResult.success) {
-        this.logger.error(`GenerateIntegrationUseCase failed: ${integrationResult.error}`);
-        throw new Error(`Erro ao gerar integração: ${integrationResult.error}`);
-      }
-
+      // Nota: GenerateIntegrationUseCase agora é chamado pelo GenerateBackendUseCase após Frontend e UI terminarem
       this.logger.log(
-        `🎉 Phase 5 (Integration & Runtime Binding) completed! Project is now COMPLETE and ready to run.`,
-      );
-
-      // 20. Disparar evento build.completed
-      // O evento será disparado pelo GenerateIntegrationUseCase
-      this.logger.log(
-        `✅ Phase 5 completed. build.completed will be dispatched by GenerateIntegrationUseCase for project: ${request.projectId}`,
+        `✅ Phase 4 (UI) completed. GenerateIntegrationUseCase will be called by GenerateBackendUseCase after both Frontend and UI complete.`,
       );
 
       // 20. Retornar resposta

@@ -166,10 +166,60 @@ ${summary ? `=== SUMMARY ===\n${summary}\n` : '=== SUMMARY ===\n[FALTANDO - Use 
 SUA MISSÃO:
 Crie um JSON estruturado (engineering-plan.json) com:
 
-1. ROOT STRUCTURE
-   - Estrutura base do projeto (package.json, tsconfig, .env, docker/, src/, etc.)
-   - Cada item deve ter: path, type (file/directory), description, priority, dependencies
+0. PROJECT STRUCTURE (OBRIGATÓRIO)
+{
+  "projectStructure": {
+    "frontend": {
+      "root": "frontend/",
+      "app": "frontend/src/app/",
+      "components": "frontend/src/components/",
+      "ui": "frontend/src/ui/",
+      "hooks": "frontend/src/hooks/",
+      "providers": "frontend/src/providers/",
+      "lib": "frontend/src/lib/"
+    },
+    "backend": {
+      "root": "backend/",
+      "modules": "backend/src/modules/",
+      "infra": "backend/src/infra/",
+      "db": "backend/src/db/",
+      "main": "backend/src/main.ts"
+    },
+    "shared": {
+      "docs": "docs/",
+      "infra": "infra/",
+      "docker": "infra/"
+    },
+    "importAliases": {
+      "frontend": {
+        "@/components": "frontend/src/components",
+        "@/ui": "frontend/src/ui",
+        "@/hooks": "frontend/src/hooks",
+        "@/lib": "frontend/src/lib"
+      },
+      "backend": {
+        "@backend/modules": "backend/src/modules",
+        "@backend/infra": "backend/src/infra",
+        "@backend/db": "backend/src/db"
+      }
+    }
+  }
+}
 
+REGRAS DE ESTRUTURA:
+- Nunca misture backend e frontend
+- Nunca crie arquivos fora da estrutura canônica
+- Nunca gere prisma fora de backend/prisma/schema.prisma
+- Sempre respeite importAliases
+- Nunca duplique pastas
+- Sempre use .ts (Nest) e .tsx (Next)
+
+1. ROOT STRUCTURE
+   - Cada item deve ter: path, type (file/directory), description, priority, dependencies
+   - DEVE incluir arquivos em FRONTEND/: frontend/package.json, frontend/tsconfig.json, frontend/next.config.ts, frontend/tailwind.config.ts, frontend/postcss.config.mjs
+   - DEVE incluir arquivos em BACKEND/: backend/package.json, backend/tsconfig.json, backend/nest-cli.json
+   - DEVE incluir diretórios: frontend/, backend/, frontend/src/, backend/src/, backend/prisma/, docs/, infra/
+  
 2. BACKEND MODULES (SE NECESSÁRIO)
    - Módulos NestJS/Express necessários
    - Cada módulo: name, path, description, files[], priority
@@ -179,11 +229,32 @@ Crie um JSON estruturado (engineering-plan.json) com:
    - Páginas Next.js necessárias
    - Cada página: path, route, description, components[], priority
    - Considere: App Router, layouts, pages, routes
+   - IMPORTANTE: Componentes listados em frontendPages[].components são ESPECÍFICOS DA PÁGINA
+   - Componentes de página serão gerados em {pagePath}/sections/{ComponentName}.tsx
+   - Exemplo: se page.path = "frontend/src/app/page.tsx", componente "HeroSection" vai para "frontend/src/app/sections/HeroSection.tsx"
 
 4. UI COMPONENTS (SE NECESSÁRIO)
-   - Componentes React necessários
+   - Componentes React REUTILIZÁVEIS GLOBAIS do design system
    - Cada componente: name, path, description, dependencies[], priority
-   - Considere: design system, reutilização, atomic design
+   - REGRA CRÍTICA DE PATH: Todos os componentes em uiComponents DEVEM ter path começando com "frontend/src/ui/"
+   - Paths corretos: "frontend/src/ui/button.tsx", "frontend/src/ui/input.tsx", "frontend/src/ui/card.tsx", "frontend/src/ui/typography.tsx"
+   - REGRA CRÍTICA DE DUPLICAÇÃO: NUNCA coloque em uiComponents componentes que já estão em frontendPages[].components
+   - uiComponents é APENAS para componentes GLOBAIS reutilizáveis (Button, Input, Card, Typography, Badge, Spinner, Modal, Tooltip, etc.)
+   - Componentes específicos de página (HeroSection, BenefitsSection, HowItWorksSection, ProofSection, CTASection, Footer, etc.) devem estar APENAS em frontendPages[].components
+   - Se um componente aparece em frontendPages[].components, ele NÃO deve aparecer em uiComponents (mesmo que com path diferente)
+   - Exemplo CORRETO: 
+     * frontendPages[0].components = ["HeroSection", "BenefitsSection", "CTASection", "Footer"] (específicos da página)
+     * uiComponents = [
+         { name: "Button", path: "frontend/src/ui/button.tsx" },
+         { name: "Input", path: "frontend/src/ui/input.tsx" },
+         { name: "Card", path: "frontend/src/ui/card.tsx" },
+         { name: "Typography", path: "frontend/src/ui/typography.tsx" }
+       ] (componentes globais reutilizáveis)
+   - Exemplo ERRADO (NUNCA faça):
+     * frontendPages[0].components = ["HeroSection"]
+     * uiComponents = [
+         { name: "HeroSection", path: "frontend/src/components/sections/hero-section.tsx" }
+       ] (HeroSection duplicado - mesmo nome em ambos!)
 
 5. BUILD PHASES
    - Fases de execução ordenadas
@@ -194,6 +265,19 @@ REGRAS IMPORTANTES:
 - Aplique padrões Zhex: DDD, Clean Architecture, módulos independentes
 - Seja específico com caminhos: "src/modules/users/users.controller.ts"
 - Organize em fases lógicas: Fase 1 (estrutura base), Fase 2 (backend core), Fase 3 (frontend core), etc.
+- 🚨 PREVENÇÃO DE DUPLICAÇÃO DE ARQUIVOS:
+  * TODO arquivo DEVE ter um path COMPLETO e ÚNICO
+  * ANTES de adicionar um arquivo, verifique se já existe um arquivo com o MESMO PATH COMPLETO no plano
+  * NUNCA adicione arquivos com paths duplicados
+  * Se você precisa de funcionalidade similar em contextos diferentes, use paths diferentes:
+    - CORRETO: "frontend/src/lib/validators.ts" e "backend/src/infra/utils/validators.ts"
+    - ERRADO: dois "validators.ts" sem path completo
+  * Arquivos que NUNCA devem ser duplicados:
+    - file-utils.ts → APENAS UM path completo
+    - validation.ts / validators.ts → APENAS UM path completo (prefira validators.ts)
+    - types.ts → Use paths específicos: "frontend/src/types/index.ts", "backend/src/types/index.ts"
+    - schema.ts → APENAS "backend/prisma/schema.prisma" (NUNCA outro schema.ts)
+    - config.ts → Use paths específicos: "frontend/src/config/app.config.ts", "backend/src/infra/config/app.config.ts"
 
 FORMATO DE RESPOSTA:
 Retorne APENAS o JSON válido, sem markdown, sem explicações adicionais.
@@ -260,6 +344,105 @@ ${CONSISTENCY_RULES}`;
       ? `${context.requirements ? `\nREQUIREMENTS:\n${context.requirements}\n` : ''}${context.architecture ? `\nARCHITECTURE:\n${context.architecture}\n` : ''}`
       : '';
 
+    // Adicionar instruções específicas para package.json
+    const isPackageJson = filePath.includes('package.json');
+    const isFrontendPackage = isPackageJson && (filePath.includes('frontend') || stackType.toLowerCase().includes('frontend'));
+    const isBackendPackage = isPackageJson && (filePath.includes('backend') || stackType.toLowerCase().includes('backend'));
+
+    const packageJsonInstructions = isPackageJson
+      ? isFrontendPackage
+        ? `
+DEPENDÊNCIAS OBRIGATÓRIAS PARA FRONTEND (Next.js 15):
+- "next": "^15.0.0"
+- "react": "^18.0.0" ou "^19.0.0"
+- "react-dom": "^18.0.0" ou "^19.0.0"
+- "@tanstack/react-query": "^5.0.0" (para data fetching)
+- "axios": "^1.6.0" (para requisições HTTP)
+- "zod": "^3.22.0" (para validação)
+- "clsx": "^2.1.0" ou "tailwind-merge": "^3.3.1" (para classes condicionais)
+- "date-fns": "^4.0.0" (para manipulação de datas)
+- "lucide-react": "^0.400.0" (para ícones)
+- "framer-motion": "^11.0.0" (para animações, se necessário)
+- "react-hook-form": "^7.60.0" (para formulários, se necessário)
+- "@hookform/resolvers": "^3.3.0" (para integração zod + react-hook-form, se necessário)
+
+DEV DEPENDÊNCIAS OBRIGATÓRIAS:
+- "tailwindcss": "^3.4.0"
+- "postcss": "^8.4.0"
+- "autoprefixer": "^10.4.0"
+- "typescript": "^5.0.0"
+- "@types/react": "^18.0.0" ou "^19.0.0"
+- "@types/react-dom": "^18.0.0" ou "^19.0.0"
+- "@types/node": "^20.0.0"
+- "eslint": "^8.0.0"
+- "eslint-config-next": "^15.0.0"
+
+IMPORTANTE:
+- Inclua TODAS as dependências que serão usadas nos imports dos arquivos gerados
+- Se o projeto usar @radix-ui, inclua os pacotes necessários (ex: @radix-ui/react-dialog, @radix-ui/react-select, etc)
+- Se o projeto usar outras bibliotecas de UI, inclua-as também
+`
+        : isBackendPackage
+        ? `
+DEPENDÊNCIAS OBRIGATÓRIAS PARA BACKEND (NestJS):
+- "@nestjs/common": "^10.0.0"
+- "@nestjs/core": "^10.0.0"
+- "@nestjs/platform-express": "^10.0.0"
+- "@nestjs/config": "^3.0.0"
+- "@prisma/client": "^5.0.0"
+- "prisma": "^5.0.0" (devDependency)
+- "class-validator": "^0.14.0"
+- "class-transformer": "^0.5.1"
+- "reflect-metadata": "^0.1.13"
+- "rxjs": "^7.8.0"
+
+DEV DEPENDÊNCIAS OBRIGATÓRIAS:
+- "typescript": "^5.0.0"
+- "@types/node": "^20.0.0"
+- "@typescript-eslint/eslint-plugin": "^6.0.0"
+- "@typescript-eslint/parser": "^6.0.0"
+- "eslint": "^8.0.0"
+- "ts-node": "^10.9.0"
+- "ts-loader": "^9.5.0"
+
+IMPORTANTE:
+- Inclua TODAS as dependências que serão usadas nos imports dos arquivos gerados
+- Se o projeto usar @nestjs/jwt, @nestjs/passport, inclua-os
+- Se o projeto usar outras bibliotecas, inclua-as também
+`
+        : ''
+      : '';
+
+    // Instruções específicas para next.config.ts
+    const isNextConfig = filePath.includes('next.config');
+    const nextConfigInstructions = isNextConfig
+      ? `
+REGRAS OBRIGATÓRIAS PARA next.config.ts:
+- NUNCA coloque comentários no arquivo
+- NUNCA use comentários JSDoc (/** */)
+- NUNCA use comentários de linha (//)
+- NUNCA use comentários de bloco (/* */)
+- O arquivo deve conter APENAS código TypeScript/JavaScript, sem nenhum comentário
+- Exemplo ERRADO: /** @type {import('next').NextConfig} */
+- Exemplo CORRETO: const nextConfig = { ... }
+`
+      : '';
+
+          // Instruções específicas para postcss.config.mjs
+    const isPostCssConfig = filePath.includes('postcss.config');
+    const postCssConfigInstructions = isPostCssConfig
+      ? `
+REGRAS OBRIGATÓRIAS PARA postcss.config.mjs:
+- NUNCA coloque comentários no arquivo
+- NUNCA use comentários JSDoc (/** */)
+- NUNCA use comentários de linha (//)
+- NUNCA use comentários de bloco (/* */)
+- O arquivo deve conter APENAS código JavaScript/TypeScript, sem nenhum comentário
+- Exemplo ERRADO: // PostCSS configuration
+- Exemplo CORRETO: export default { plugins: { ... } }
+`
+      : '';
+
     return `Gere o conteúdo completo do arquivo "${filePath}" para o projeto "${projectName}".
 
 STACK: ${stackType}
@@ -268,12 +451,16 @@ LINGUAGEM: ${language || 'A definir'}
 DESCRIÇÃO DO ARQUIVO:
 ${description}
 ${contextSection}
+${packageJsonInstructions}
+${nextConfigInstructions}
+${postCssConfigInstructions}
 
 REQUISITOS:
 - Gere o arquivo COMPLETO e FUNCIONAL
 - Siga as melhores práticas para arquivos de estrutura raiz
 - Use configurações apropriadas para ${stackType}
 - Mantenha consistência com o engineering-plan.json
+${isPackageJson ? '- Inclua TODAS as dependências necessárias para os imports que serão usados no código gerado' : ''}
 
 ${FORMAT_RULES}`;
   }
@@ -440,6 +627,13 @@ REQUISITOS:
 - Implemente TODAS as funcionalidades descritas
 - Siga a arquitetura Zhex Builder
 - Mantenha consistência com arquivos já gerados
+
+ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
+1. PRIMEIRA LINHA: Imports (SEMPRE comece com imports se o arquivo precisar deles)
+2. Linhas seguintes: Código do arquivo (classes, funções, etc.)
+3. NUNCA pule imports na primeira linha
+4. NUNCA comece com declarações sem imports primeiro
+5. Se o arquivo precisa de imports, eles DEVEM estar na primeira linha
 
 ${FORMAT_RULES}
 ${CODE_STANDARDS}

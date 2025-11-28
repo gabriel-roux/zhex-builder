@@ -18,6 +18,8 @@ import { cleanMarkdownFences } from '../../../shared/utils/code-content-cleaner'
 import { GenerateRootStructureRequestDto, GenerateRootStructureResponseDto } from '../../../domain/dtos/generate-root-structure.dto';
 import { GenerateBackendUseCase } from './generate-backend.use-case';
 import { needsContext } from '../../providers/context-needs-helper';
+import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
+import { StructureValidator } from '../../../shared/utils/structure-validator';
 
 export interface GenerateRootStructureRequest extends GenerateRootStructureRequestDto {}
 export interface GenerateRootStructureResponse extends GenerateRootStructureResponseDto {}
@@ -126,92 +128,177 @@ export class GenerateRootStructureUseCase {
       let totalTokensUsed = 0;
       let totalLinesOfCode = 0;
 
-      // 9. Loop de arquivos em rootStructure
+      // 9. Gerar arquivos em rootStructure (primeiro sequencial, demais paralelos)
       this.logger.log(`Generating ${engineeringPlan.rootStructure.length} root structure files...`);
 
-      for (let i = 0; i < engineeringPlan.rootStructure.length; i++) {
-        const fileItem = engineeringPlan.rootStructure[i];
-        const filePath = fileItem.filePath || fileItem.path;
-        const description = fileItem.description || '';
+      // Separar primeiro arquivo dos demais
+      const firstFileItem = engineeringPlan.rootStructure[0];
+      const remainingFiles = engineeringPlan.rootStructure.slice(1);
 
-        if (!filePath) {
-          this.logger.warn(`Skipping file item ${i + 1}: filePath não encontrado`);
-          continue;
+      // Gerar primeiro arquivo sequencialmente (para passar system prompts)
+      if (firstFileItem) {
+        const firstFilePath = firstFileItem.filePath || firstFileItem.path;
+        const firstDescription = firstFileItem.description || '';
+
+        if (firstFilePath) {
+          try {
+            this.logger.log(`Generating file 1/${engineeringPlan.rootStructure.length}: ${firstFilePath}`);
+
+            const shouldIncludeContext = needsContext(firstFilePath);
+            const contextToPass = shouldIncludeContext
+              ? {
+                  requirements: context.requirements,
+                  design: context.design,
+                  architecture: context.architecture,
+                }
+              : undefined;
+
+            const filePrompt = this.xyronPrompts.buildFileGenerationPrompt(
+              firstFilePath,
+              firstDescription,
+              project.name,
+              project.stackType,
+              project.framework,
+              project.language,
+              contextToPass,
+            );
+
+            const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+              { role: 'system' as const, content: xyronPersonality },
+              { role: 'system' as const, content: phaseSystemPrompt },
+            ];
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt: filePrompt,
+              systemPrompt: universalSystemPrompt,
+              conversationHistory,
+              maxTokens: 4000,
+              temperature: 0.2,
+              model,
+              timeout: 120000, // 120s para código
+            });
+
+            totalTokensUsed += aiResponse.tokensUsed;
+            this.logger.log(`File ${firstFilePath} generated (tokens: ${aiResponse.tokensUsed})`);
+
+            const cleanedContent = cleanMarkdownFences(aiResponse.content);
+            const builderFile = BuilderFile.create(
+              request.projectId,
+              firstFilePath,
+              cleanedContent,
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedFile = await this.fileRepository.save(builderFile);
+            
+            // Validar estrutura
+            const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+            if (!validation.isValid) {
+              this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+            }
+            generatedFiles.push(savedFile);
+            totalLinesOfCode += savedFile.linesOfCode;
+
+            this.logger.log(`File saved: ${savedFile.id} (${savedFile.linesOfCode} lines, ${savedFile.size} bytes)`);
+          } catch (fileError) {
+            this.logger.error(`Error generating first file ${firstFilePath}: ${fileError.message}`, fileError.stack);
+          }
         }
+      }
 
-        try {
-          this.logger.log(`Generating file ${i + 1}/${engineeringPlan.rootStructure.length}: ${filePath}`);
+      // Gerar demais arquivos em paralelo
+      if (remainingFiles.length > 0) {
+        this.logger.log(`Generating remaining ${remainingFiles.length} files in parallel...`);
 
-          // Apply needsContext() to determine if we should pass context
-          const shouldIncludeContext = needsContext(filePath);
-          const contextToPass = shouldIncludeContext
-            ? {
-                requirements: context.requirements,
-                design: context.design,
-                architecture: context.architecture,
+        const parallelResults = await executeConcurrently(
+          remainingFiles,
+          async (fileItem: any, index) => {
+            const filePath = fileItem.filePath || fileItem.path;
+            const description = fileItem.description || '';
+
+            if (!filePath) {
+              throw new Error('filePath não encontrado');
+            }
+
+            this.logger.log(`Generating file ${index + 2}/${engineeringPlan.rootStructure.length}: ${filePath}`);
+
+            const shouldIncludeContext = needsContext(filePath);
+            const contextToPass = shouldIncludeContext
+              ? {
+                  requirements: context.requirements,
+                  design: context.design,
+                  architecture: context.architecture,
+                }
+              : undefined;
+
+            const filePrompt = this.xyronPrompts.buildFileGenerationPrompt(
+              filePath,
+              description,
+              project.name,
+              project.stackType,
+              project.framework,
+              project.language,
+              contextToPass,
+            );
+
+            const aiResponse = await aiAdapter.generateText({
+              prompt: filePrompt,
+              systemPrompt: undefined, // Não passa system prompt para arquivos paralelos
+              conversationHistory: [], // Conversation history vazio para paralelos
+              maxTokens: 4000,
+              temperature: 0.2,
+              model,
+              timeout: 120000, // 120s para código
+            });
+
+            const cleanedContent = cleanMarkdownFences(aiResponse.content);
+            const builderFile = BuilderFile.create(
+              request.projectId,
+              filePath,
+              cleanedContent,
+              AgentTypeEnum.CODE,
+              true,
+            );
+
+            const savedFile = await this.fileRepository.save(builderFile);
+            
+            // Validar estrutura
+            const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+            if (!validation.isValid) {
+              this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+            }
+
+            this.logger.log(`File ${filePath} generated and saved (tokens: ${aiResponse.tokensUsed}, lines: ${savedFile.linesOfCode})`);
+
+            return {
+              file: savedFile,
+              tokensUsed: aiResponse.tokensUsed,
+            };
+          },
+          {
+            concurrency: 8, // 8 requisições simultâneas (reduzido de 12)
+            continueOnError: true,
+            onProgress: (completed, total) => {
+              if (completed % 5 === 0 || completed === total) {
+                this.logger.log(`Progress: ${completed}/${total} files generated`);
               }
-            : undefined;
+            },
+          },
+        );
 
-          // Gerar conteúdo usando IA
-          const filePrompt = this.xyronPrompts.buildFileGenerationPrompt(
-            filePath,
-            description,
-            project.name,
-            project.stackType,
-            project.framework,
-            project.language,
-            contextToPass,
-          );
+        // Processar resultados paralelos
+        for (const result of parallelResults) {
+          if (result.error) {
+            this.logger.error(`Error generating file: ${result.error.message}`);
+            continue;
+          }
 
-          // Pass system prompts only on first iteration
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = i === 0
-            ? [
-                { role: 'system' as const, content: xyronPersonality },
-                { role: 'system' as const, content: phaseSystemPrompt },
-              ]
-            : [];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt: filePrompt,
-            systemPrompt: i === 0 ? universalSystemPrompt : undefined, // Only pass on first iteration
-            conversationHistory,
-            maxTokens: 4000, // Ajustar conforme necessário
-            temperature: 0.2, // Baixa temperatura para código mais consistente
-            model, // Claude Sonnet 4.5 para código
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-          this.logger.log(`File ${filePath} generated (tokens: ${aiResponse.tokensUsed})`);
-
-          // Limpar markdown fences do conteúdo gerado
-          const cleanedContent = cleanMarkdownFences(aiResponse.content);
-
-          // Criar BuilderFile
-          const builderFile = BuilderFile.create(
-            request.projectId,
-            filePath,
-            cleanedContent,
-            AgentTypeEnum.CODE,
-            true, // isGenerated
-          );
-
-          // Salvar arquivo
-          const savedFile = await this.fileRepository.save(builderFile);
-          generatedFiles.push(savedFile);
-          totalLinesOfCode += savedFile.linesOfCode;
-
-          this.logger.log(`File saved: ${savedFile.id} (${savedFile.linesOfCode} lines, ${savedFile.size} bytes)`);
-
-          // TODO: Emitir progresso real-time
-          // await this.progressEventService.emitFileCreated({
-          //   projectId: request.projectId,
-          //   filePath: savedFile.path,
-          //   size: savedFile.size,
-          //   linesOfCode: savedFile.linesOfCode,
-          // });
-        } catch (fileError) {
-          this.logger.error(`Error generating file ${filePath}: ${fileError.message}`, fileError.stack);
-          // Continuar com próximo arquivo mesmo se um falhar
+          if (result.result) {
+            generatedFiles.push(result.result.file);
+            totalTokensUsed += result.result.tokensUsed;
+            totalLinesOfCode += result.result.file.linesOfCode;
+          }
         }
       }
 

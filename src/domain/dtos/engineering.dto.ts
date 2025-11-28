@@ -8,6 +8,33 @@ export interface EngineerPlanRequestDto {
 export interface EngineerPlanResponseDto {
   success: boolean;
   engineeringPlan?: {
+    projectStructure: {
+      frontend: {
+        root: string;
+        app: string;
+        components: string;
+        ui: string;
+        hooks: string;
+        providers: string;
+        lib: string;
+      };
+      backend: {
+        root: string;
+        modules: string;
+        infra: string;
+        db: string;
+        main: string;
+      };
+      shared: {
+        docs: string;
+        infra: string;
+        docker: string;
+      };
+      importAliases: {
+        frontend: Record<string, string>;
+        backend: Record<string, string>;
+      };
+    };
     rootStructure: Array<{
       path: string;
       type: 'file' | 'directory';
@@ -30,7 +57,7 @@ export interface EngineerPlanResponseDto {
       path: string;
       route: string;
       description: string;
-      components: string[];
+      components: Array<string | { name: string; path?: string; description?: string }>;
       priority: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
     }>;
     uiComponents: Array<{

@@ -218,9 +218,8 @@ export class FileSystemUtils {
     const directories = [
       path.join(basePath, 'backend'),
       path.join(basePath, 'frontend'),
-      path.join(basePath, 'ui'),
-      path.join(basePath, 'infra'),
-      path.join(basePath, 'docs'),
+      // Removido: 'ui', 'infra', 'docs' - essas pastas só devem existir DENTRO de frontend/ ou backend/
+      // Elas serão criadas automaticamente quando arquivos forem salvos dentro delas
       path.join(basePath, 'build-output'),
     ];
 

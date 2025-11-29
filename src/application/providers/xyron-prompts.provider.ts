@@ -214,17 +214,23 @@ REGRAS DE ESTRUTURA:
    - DEVE incluir arquivos em FRONTEND/: frontend/package.json, frontend/tsconfig.json, frontend/next.config.ts, frontend/tailwind.config.ts, frontend/postcss.config.mjs
    - DEVE incluir arquivos em BACKEND/: backend/package.json, backend/tsconfig.json, backend/nest-cli.json
    - DEVE incluir diretórios: frontend/, backend/, frontend/src/, backend/src/, backend/prisma/
+   - 🚨 NUNCA incluir diretórios vazios na raiz: NUNCA crie /ui, /components, /public, /docs, /infra na raiz
+   - 🚨 NUNCA incluir itens com type: 'directory' no rootStructure - diretórios são criados automaticamente quando arquivos são salvos dentro deles
+   - 🚨 PASTAS PROIBIDAS NA RAIZ: ui/, components/, public/, docs/, infra/ - essas pastas só existem DENTRO de frontend/ ou backend/
+   - Exemplo CORRETO: frontend/src/ui/button.tsx (cria frontend/src/ui/ automaticamente)
+   - Exemplo ERRADO: /ui (não deve existir na raiz)
   
 2. BACKEND MODULES (SE NECESSÁRIO)
    - Módulos NestJS/Express necessários
    - DEVE criar o main.ts no backend/src/main.ts
    - DEVE criar o app.module.ts no backend/src/app.module.ts
-   - Cada módulo: name, path, description, files[], priority
+   - Cada módulo: name, path, files[] (description opcional, máximo 20 palavras)
    - Considere: controllers, services, modules, DTOs, entities, repositories
+   - NUNCA incluir description longa ou explicações narrativas
 
 3. FRONTEND PAGES (SE NECESSÁRIO)
    - Páginas Next.js necessárias
-   - Cada página: path, route, description, components[], priority
+   - Cada página: path, route, components[] (description opcional, máximo 20 palavras)
    - Considere: App Router, layouts, pages, routes
    - IMPORTANTE: Componentes listados em frontendPages[].components são ESPECÍFICOS DA PÁGINA
    - Componentes de página serão gerados em {pagePath}/sections/{ComponentName}.tsx
@@ -232,7 +238,7 @@ REGRAS DE ESTRUTURA:
 
 4. UI COMPONENTS (SE NECESSÁRIO)
    - Componentes React REUTILIZÁVEIS GLOBAIS do design system
-   - Cada componente: name, path, description, dependencies[], priority
+   - Cada componente: name, path (description e dependencies opcionais, máximo 20 palavras)
    - REGRA CRÍTICA DE PATH: Todos os componentes em uiComponents DEVEM ter path começando com "frontend/src/ui/"
    - Paths corretos: "frontend/src/ui/button.tsx", "frontend/src/ui/input.tsx", "frontend/src/ui/card.tsx", "frontend/src/ui/typography.tsx"
    - REGRA CRÍTICA DE DUPLICAÇÃO: NUNCA coloque em uiComponents componentes que já estão em frontendPages[].components
@@ -254,8 +260,9 @@ REGRAS DE ESTRUTURA:
        ] (HeroSection duplicado - mesmo nome em ambos!)
 
 5. BUILD PHASES
-   - Fases de execução ordenadas
-   - Cada fase: phase (número), name, description, tasks[], estimatedDuration
+   - Fases de execução ordenadas (opcional, para referência apenas)
+   - Cada fase: phase (número), name, tasks[] (description opcional, máximo 20 palavras)
+   - NUNCA incluir tasks detalhadas com files[] - isso é redundante
 
 REGRAS IMPORTANTES:
 - Considere dependências: arquivo A precisa de arquivo B → B vem antes
@@ -277,8 +284,15 @@ REGRAS IMPORTANTES:
     - config.ts → Use paths específicos: "frontend/src/config/app.config.ts", "backend/src/infra/config/app.config.ts"
 
 FORMATO DE RESPOSTA:
-Retorne APENAS o JSON válido, sem markdown, sem explicações adicionais.
-O JSON deve ser parseável e completo.`;
+- JSON MACHINE-FIRST (não documento narrativo)
+- Campos opcionais: omitir se não essenciais
+- Descriptions: máximo 20 palavras, sem prosa
+- NUNCA incluir exemplos de código dentro do JSON
+- NUNCA incluir textos de copy/marketing
+- NUNCA incluir justificativas longas
+- Foco em estrutura e paths, não em explicações
+- Retorne APENAS o JSON válido, sem markdown, sem explicações adicionais
+- O JSON deve ser parseável e completo`;
   }
 
 
@@ -635,6 +649,17 @@ ESTRUTURA DO ARQUIVO (OBRIGATÓRIA):
 4. NUNCA comece com declarações sem imports primeiro
 5. Se o arquivo precisa de imports, eles DEVEM estar na primeira linha
 
+LIMITE DE TAMANHO:
+${fileType === 'service' ? '- Este arquivo deve ter NO MÁXIMO 200 linhas' : ''}
+${fileType === 'controller' ? '- Este arquivo deve ter NO MÁXIMO 150 linhas' : ''}
+${fileType === 'repository' ? '- Este arquivo deve ter NO MÁXIMO 150 linhas' : ''}
+${fileType === 'dto' ? '- Este arquivo deve ter NO MÁXIMO 50 linhas' : ''}
+${fileType === 'entity' ? '- Este arquivo deve ter NO MÁXIMO 100 linhas' : ''}
+- Código conciso e direto ao ponto
+- NUNCA repetir validações genéricas (centralizar)
+- NUNCA adicionar comentários explicativos longos
+- Comentários apenas para lógica de negócio complexa (máximo 2-3 linhas)
+
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
 ${CONSISTENCY_RULES}`;
@@ -698,6 +723,34 @@ TIPO: Service (Business Logic)
 - Lance DomainError para erros de negócio
 - Use async/await para operações assíncronas
 - Mantenha métodos com responsabilidade única
+- LIMITE: MÁXIMO 200 linhas
+- NUNCA repetir validações genéricas (centralizar)
+- NUNCA adicionar comentários explicativos longos
+`;
+
+      case 'controller':
+        return isNestJS
+          ? `
+TIPO: NestJS Controller
+- Use @Controller() decorator
+- Use @Get(), @Post(), @Put(), @Delete() para rotas
+- Use @Body(), @Param(), @Query() para receber dados
+- Valide DTOs automaticamente
+- Chame Service methods
+- Retorne responses apropriados
+- Use HttpException para erros HTTP
+- LIMITE: MÁXIMO 150 linhas
+- NUNCA adicionar comentários explicativos longos
+`
+          : `
+TIPO: Express Controller
+- Exporte funções de controller
+- Use req, res, next
+- Valide dados com express-validator
+- Chame Service methods
+- Retorne responses apropriados
+- Trate erros com try-catch
+- LIMITE: MÁXIMO 150 linhas
 `;
 
       case 'repository':
@@ -709,6 +762,8 @@ TIPO: Repository (Data Access)
 - Retorne entidades de domínio
 - Trate erros de banco
 - Use transactions quando necessário
+- LIMITE: MÁXIMO 150 linhas
+- NUNCA adicionar comentários explicativos longos
 `;
 
       case 'entity':
@@ -719,6 +774,7 @@ TIPO: Entity (Domain Model)
 - Não depende de frameworks
 - Pode ter métodos de domínio
 - Use value objects quando apropriado
+- LIMITE: MÁXIMO 100 linhas
 `;
 
       case 'dto':
@@ -729,13 +785,14 @@ TIPO: DTO (Data Transfer Object)
 - Use class-transformer decorators (@Transform(), @Exclude(), etc.)
 - Valide TODOS os campos necessários
 - Use tipos apropriados
-- Documente campos com JSDoc
+- LIMITE: MÁXIMO 50 linhas
+- NUNCA adicionar comentários explicativos longos
 `
           : `
 TIPO: DTO (Data Transfer Object)
 - Interface ou type para validação
 - Use express-validator rules
-- Documente campos
+- LIMITE: MÁXIMO 50 linhas
 `;
 
       case 'schema':

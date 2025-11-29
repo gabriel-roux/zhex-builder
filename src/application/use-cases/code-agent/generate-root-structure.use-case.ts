@@ -20,6 +20,7 @@ import { GenerateBackendUseCase } from './generate-backend.use-case';
 import { needsContext } from '../../providers/context-needs-helper';
 import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
 import { StructureValidator } from '../../../shared/utils/structure-validator';
+import { CONCURRENCY_LIMITS } from '../../../shared/constants/concurrency-limits';
 
 export interface GenerateRootStructureRequest extends GenerateRootStructureRequestDto {}
 export interface GenerateRootStructureResponse extends GenerateRootStructureResponseDto {}
@@ -128,12 +129,112 @@ export class GenerateRootStructureUseCase {
       let totalTokensUsed = 0;
       let totalLinesOfCode = 0;
 
+      // 8.1. Buscar arquivos existentes para evitar duplicação
+      const existingFiles = await this.fileRepository.findByProjectId(request.projectId);
+      const existingFilePaths = existingFiles.map(f => f.path);
+
       // 9. Gerar arquivos em rootStructure (primeiro sequencial, demais paralelos)
       this.logger.log(`Generating ${engineeringPlan.rootStructure.length} root structure files...`);
 
-      // Separar primeiro arquivo dos demais
-      const firstFileItem = engineeringPlan.rootStructure[0];
-      const remainingFiles = engineeringPlan.rootStructure.slice(1);
+      // Importar templates
+      const {
+        TS_CONFIG_FRONTEND_TEMPLATE,
+        TS_CONFIG_BACKEND_TEMPLATE,
+        POSTCSS_CONFIG_TEMPLATE,
+        GITIGNORE_TEMPLATE,
+      } = await import('../../../shared/templates/config-templates');
+
+      // Caminhos proibidos na raiz (devem estar apenas dentro de frontend/ ou backend/)
+      const forbiddenRootPaths = ['ui', 'components', 'public', 'docs', 'infra'];
+
+      // Filtrar diretórios e caminhos proibidos ANTES de processar
+      const validRootStructureItems = engineeringPlan.rootStructure.filter((item: any) => {
+        const filePath = item.filePath || item.path || '';
+        
+        if (!filePath || filePath.trim().length === 0) {
+          this.logger.warn(`Skipping item with empty path`);
+          return false;
+        }
+        
+        // 1. Pular diretórios (type: 'directory')
+        if (item.type === 'directory') {
+          this.logger.log(`Skipping directory item: ${filePath} (directories are created automatically when files are saved)`);
+          return false;
+        }
+        
+        // 2. Normalizar caminho (remover barras iniciais/finais)
+        const normalizedPath = filePath.replace(/^\/+|\/+$/g, '');
+        const pathParts = normalizedPath.split('/').filter(p => p.length > 0);
+        
+        if (pathParts.length === 0) {
+          this.logger.warn(`Skipping invalid path: ${filePath}`);
+          return false;
+        }
+        
+        // 3. Pular caminhos proibidos na raiz (primeiro componente do caminho)
+        const firstPart = pathParts[0];
+        
+        if (forbiddenRootPaths.includes(firstPart)) {
+          this.logger.warn(`Skipping forbidden root path: ${filePath} (${firstPart}/ should be inside frontend/ or backend/, not at root)`);
+          return false;
+        }
+        
+        return true;
+      });
+
+      this.logger.log(`Filtered rootStructure: ${engineeringPlan.rootStructure.length} items → ${validRootStructureItems.length} valid items`);
+
+      // Separar arquivos que podem usar templates dos que precisam de IA
+      const filesWithTemplates: Array<{ item: any; content: string }> = [];
+      const filesNeedingAI: any[] = [];
+
+      for (const item of validRootStructureItems) {
+        const filePath = item.filePath || item.path || '';
+        
+        // Templates fixos (não precisam de IA)
+        if (filePath === 'frontend/tsconfig.json') {
+          filesWithTemplates.push({ item, content: TS_CONFIG_FRONTEND_TEMPLATE });
+        } else if (filePath === 'backend/tsconfig.json') {
+          filesWithTemplates.push({ item, content: TS_CONFIG_BACKEND_TEMPLATE });
+        } else if (filePath === 'frontend/postcss.config.mjs') {
+          filesWithTemplates.push({ item, content: POSTCSS_CONFIG_TEMPLATE });
+        } else if (filePath === '.gitignore') {
+          filesWithTemplates.push({ item, content: GITIGNORE_TEMPLATE });
+        } else {
+          filesNeedingAI.push(item);
+        }
+      }
+
+      // Gerar arquivos com templates primeiro (sem IA)
+      for (const { item, content } of filesWithTemplates) {
+        const filePath = item.filePath || item.path || '';
+        if (existingFilePaths.includes(filePath)) {
+          continue;
+        }
+
+        const builderFile = BuilderFile.create(
+          request.projectId,
+          filePath,
+          content,
+          AgentTypeEnum.CODE,
+          true,
+        );
+
+        const savedFile = await this.fileRepository.save(builderFile);
+        
+        const validation = StructureValidator.validateFile(savedFile.path, engineeringPlan?.projectStructure);
+        if (!validation.isValid) {
+          this.logger.error(`Invalid structure for ${savedFile.path}:`, validation.errors);
+        }
+        
+        generatedFiles.push(savedFile);
+        existingFilePaths.push(filePath);
+        this.logger.log(`File ${filePath} generated from template (0 tokens)`);
+      }
+
+      // Separar primeiro arquivo dos demais (que precisam de IA)
+      const firstFileItem = filesNeedingAI[0];
+      const remainingFiles = filesNeedingAI.slice(1);
 
       // Gerar primeiro arquivo sequencialmente (para passar system prompts)
       if (firstFileItem) {
@@ -288,7 +389,7 @@ export class GenerateRootStructureUseCase {
             };
           },
           {
-            concurrency: 8, // 8 requisições simultâneas (reduzido de 12)
+            concurrency: CONCURRENCY_LIMITS.ROOT_STRUCTURE, // Limite controlado
             continueOnError: true,
             onProgress: (completed, total) => {
               if (completed % 5 === 0 || completed === total) {

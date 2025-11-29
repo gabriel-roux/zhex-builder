@@ -22,7 +22,14 @@ EXTENSÕES OBRIGATÓRIAS:
 - Next.js/React: .tsx
 - Prisma: .schema.prisma
 - Docs: .md
-Nunca gere arquivos sem extensão.`;
+Nunca gere arquivos sem extensão.
+
+REGRAS DE TAMANHO E SIMPLICIDADE:
+- Código conciso e direto ao ponto
+- NUNCA incluir textos de marketing longos diretamente no código
+- NUNCA adicionar comentários explicativos longos
+- Comentários apenas para lógica complexa (máximo 1-2 linhas)
+- Se precisar de texto longo, usar constantes ou arquivos separados`;
 
 export const CODE_STANDARDS = `TypeScript strict mode sempre.
 Imports relativos corretos.

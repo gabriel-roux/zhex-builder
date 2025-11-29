@@ -345,6 +345,14 @@ ${isLayout ? '2. Linhas seguintes: Código do componente/página' : '2. SEGUNDA 
 ${isLayout ? '3. NUNCA pule imports na primeira linha' : '3. Linhas seguintes: Código do componente/página'}
 ${isLayout ? '4. NUNCA comece com declarações sem imports primeiro' : '4. NUNCA pule "use client" na primeira linha de páginas'}
 
+LIMITE DE TAMANHO:
+${isLayout ? '- Este arquivo deve ter NO MÁXIMO 100 linhas (layout é simples)' : '- Este arquivo deve ter NO MÁXIMO 150 linhas'}
+${isLayout ? '' : '- Se o código ultrapassar 150 linhas, delegue para componentes em sections/'}
+- Código conciso e direto ao ponto
+- Estilo declarativo: importar componentes e renderizar
+- NUNCA incluir textos de marketing longos diretamente no código
+- Usar componentes de seção para conteúdo visual
+
 ${FORMAT_RULES}
 ${CODE_STANDARDS}
 ${CONSISTENCY_RULES}`;
@@ -400,6 +408,15 @@ ESTRUTURA ESPERADA (OBRIGATÓRIA):
 4. Componente funcional tipado
 5. JSX com acessibilidade
 6. Estilos inline ou CSS modules (conforme padrão do projeto)
+
+LIMITE DE TAMANHO:
+${filePath.includes('/sections/') ? '- Este componente deve ter NO MÁXIMO 120 linhas' : '- Este componente deve ter NO MÁXIMO 100 linhas'}
+- Código conciso, sem verborragia
+- Props tipadas, sem props opcionais desnecessárias
+- Textos de marketing: usar placeholders curtos ou constantes
+- NUNCA incluir textos longos de copy diretamente no JSX
+${filePath.includes('/sections/') ? '- Seção focada em uma única responsabilidade visual' : '- Foco em reuso, não em features complexas'}
+- Variants limitados na v1: 'primary' | 'secondary' (não 10 variants)
 
 EXEMPLO DE ESTRUTURA CORRETA:
 "use client"

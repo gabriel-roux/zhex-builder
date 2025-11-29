@@ -2,6 +2,7 @@
 
 import { needsContext } from '../../application/providers/context-needs-helper';
 import { extractDesignSummary } from './design-summary-extractor';
+import { sliceContextByPath } from './context-slicer';
 
 /**
  * Context Package - Isolamento de contexto por thread paralela
@@ -53,6 +54,9 @@ export function buildContextPackage(
   const shouldIncludeContext = needsContext(filePath, fileType);
   const projectStructure = engineeringPlan?.projectStructure || null;
   
+  // Fatiar contexto usando context slicer
+  const slicedContext = sliceContextByPath(filePath, fileType, engineeringPlan, context);
+  
   // Determinar se deve usar resumo do design ou design completo
   const useDesignSummary = 
     fileType === 'token' ||
@@ -61,23 +65,6 @@ export function buildContextPackage(
     filePath.includes('/tokens/') ||
     (fileType === 'component' && !filePath.includes('/app/')) ||
     (fileType === 'theme-provider');
-  
-  // Extrair apenas dados relevantes do engineering plan
-  let relevantPlanData: any = null;
-  
-  if (fileType === 'module' || filePath.includes('/modules/')) {
-    const moduleName = filePath.match(/modules\/([^/]+)/)?.[1];
-    relevantPlanData = engineeringPlan?.backendModules?.find((m: any) => m.name === moduleName);
-  } else if (fileType === 'page' || filePath.includes('/app/')) {
-    const pagePath = filePath;
-    relevantPlanData = engineeringPlan?.frontendPages?.find((p: any) => p.path === pagePath);
-  } else if (fileType === 'component' || filePath.includes('/components/')) {
-    const componentName = filePath.match(/\/([^/]+)\.tsx?$/)?.[1];
-    relevantPlanData = engineeringPlan?.uiComponents?.find((c: any) => c.name === componentName);
-  } else if (fileType === 'primitive' || filePath.includes('/ui/primitives/')) {
-    const primitiveName = filePath.match(/\/([^/]+)\.tsx?$/)?.[1];
-    relevantPlanData = engineeringPlan?.uiComponents?.find((c: any) => c.name === primitiveName);
-  }
   
   // Usar resumo do design quando apropriado
   const designToPass = shouldIncludeContext && context.design
@@ -93,10 +80,13 @@ export function buildContextPackage(
     context: {
       needsContext: shouldIncludeContext,
       design: designToPass,
-      requirements: shouldIncludeContext ? context.requirements : undefined,
-      backendEndpoints: context.backendEndpoints,
-      schemaPrisma: context.schemaPrisma,
-      engineeringPlan: relevantPlanData || projectStructure, // APENAS dados relevantes
+      requirements: shouldIncludeContext && (fileType === 'module' || filePath.includes('/modules/')) 
+        ? context.requirements 
+        : undefined,
+      backendEndpoints: slicedContext.backendEndpoints || context.backendEndpoints,
+      schemaPrisma: slicedContext.schemaPrisma || context.schemaPrisma,
+      // Usar contexto fatiado ao invés de engineering plan completo
+      ...slicedContext,
       projectStructure: projectStructure, // SEMPRE necessário
     },
     prompt,

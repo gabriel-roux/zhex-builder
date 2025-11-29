@@ -18,6 +18,7 @@ import { GenerateUIRequestDto, GenerateUIResponseDto } from '../../../domain/dto
 import { needsContext } from '../../providers/context-needs-helper';
 import { executeConcurrently } from '../../../shared/utils/concurrent-executor';
 import { StructureValidator } from '../../../shared/utils/structure-validator';
+import { CONCURRENCY_LIMITS } from '../../../shared/constants/concurrency-limits';
 
 export interface GenerateUIRequest extends GenerateUIRequestDto {}
 export interface GenerateUIResponse extends GenerateUIResponseDto {}
@@ -125,162 +126,13 @@ export class GenerateUIUseCase {
         context.design,
       );
 
-      const tokenFiles: BuilderFile[] = [];
       const generatedPrimitives: Array<{ name: string; files: BuilderFile[] }> = [];
       const generatedComponents: Array<{ name: string; files: BuilderFile[] }> = [];
       const generatedLayouts: Array<{ name: string; files: BuilderFile[] }> = [];
       const generatedAnimations: Array<{ name: string; files: BuilderFile[] }> = [];
       let totalTokensUsed = 0;
 
-      // 9. Gerar tokens de design (primeiro sequencial, demais paralelos)
-      this.logger.log('Generating design tokens...');
-      const allTokenTypes: Array<'colors' | 'spacing' | 'typography' | 'shadows' | 'radius'> = [
-        'colors',
-        'spacing',
-        'typography',
-        'shadows',
-        'radius',
-      ];
-      const tokenTypes = allTokenTypes.filter((tokenType): tokenType is 'colors' | 'spacing' | 'typography' | 'shadows' | 'radius' => 
-        !existingFilePaths.includes(getUIPath(`tokens/${tokenType}.ts`))
-      );
-
-      // Gerar primeiro token sequencialmente
-      if (tokenTypes.length > 0) {
-        const firstTokenType = tokenTypes[0];
-        const remainingTokenTypes = tokenTypes.slice(1);
-
-        try {
-          const firstTokenPath = getUIPath(`tokens/${firstTokenType}.ts`);
-          const shouldIncludeContext = needsContext(firstTokenPath, 'token');
-          const contextToPass = shouldIncludeContext
-            ? {
-                design: context.design,
-              }
-            : undefined;
-
-          const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
-            firstTokenPath,
-            firstTokenType,
-            project.name,
-            contextToPass,
-          );
-
-          const conversationHistory: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-            { role: 'system' as const, content: hektorPersonality },
-            { role: 'system' as const, content: phaseSystemPrompt },
-          ];
-
-          const aiResponse = await aiAdapter.generateText({
-            prompt: tokenPrompt,
-            systemPrompt: universalSystemPrompt,
-            conversationHistory,
-            maxTokens: 3000,
-            temperature: 0.2,
-            model,
-            timeout: 120000, // 120s para código
-          });
-
-          totalTokensUsed += aiResponse.tokensUsed;
-
-          const tokenFile = BuilderFile.create(
-            request.projectId,
-            firstTokenPath,
-            cleanMarkdownFences(aiResponse.content),
-            AgentTypeEnum.CODE,
-            true,
-          );
-
-          const savedTokenFile = await this.fileRepository.save(tokenFile);
-          
-          // Validar estrutura
-          const validation = StructureValidator.validateFile(savedTokenFile.path, engineeringPlan?.projectStructure);
-          if (!validation.isValid) {
-            this.logger.error(`Invalid structure for ${savedTokenFile.path}:`, validation.errors);
-          }
-          tokenFiles.push(savedTokenFile);
-          existingFilePaths.push(firstTokenPath);
-
-          this.logger.log(`Token ${firstTokenType} generated (tokens: ${aiResponse.tokensUsed})`);
-        } catch (tokenError) {
-          this.logger.error(`Error generating first token ${firstTokenType}: ${tokenError.message}`, tokenError.stack);
-        }
-
-        // Gerar demais tokens em paralelo
-        if (remainingTokenTypes.length > 0) {
-          const tokenResults = await executeConcurrently(
-            remainingTokenTypes,
-            async (tokenType) => {
-              const tokenPath = getUIPath(`tokens/${tokenType}.ts`);
-              const shouldIncludeContext = needsContext(tokenPath, 'token');
-              const contextToPass = shouldIncludeContext
-                ? {
-                    design: context.design,
-                  }
-                : undefined;
-
-              const tokenPrompt = this.hektorPrompts.buildUITokensPrompt(
-                tokenPath,
-                tokenType,
-                project.name,
-                contextToPass,
-              );
-
-              const aiResponse = await aiAdapter.generateText({
-                prompt: tokenPrompt,
-                systemPrompt: undefined,
-                conversationHistory: [],
-                maxTokens: 3000,
-                temperature: 0.2,
-                model,
-                timeout: 120000, // 120s para código
-              });
-
-              const tokenFile = BuilderFile.create(
-                request.projectId,
-                tokenPath,
-                cleanMarkdownFences(aiResponse.content),
-                AgentTypeEnum.CODE,
-                true,
-              );
-
-              const savedTokenFile = await this.fileRepository.save(tokenFile);
-          
-          // Validar estrutura
-          const validation = StructureValidator.validateFile(savedTokenFile.path, engineeringPlan?.projectStructure);
-          if (!validation.isValid) {
-            this.logger.error(`Invalid structure for ${savedTokenFile.path}:`, validation.errors);
-          }
-              existingFilePaths.push(tokenPath);
-
-              this.logger.log(`Token ${tokenType} generated (tokens: ${aiResponse.tokensUsed})`);
-
-              return {
-                file: savedTokenFile,
-                tokensUsed: aiResponse.tokensUsed,
-              };
-            },
-            {
-              concurrency: 6, // Reduzido de 8 para tokens
-              continueOnError: true,
-            },
-          );
-
-          for (const tokenResult of tokenResults) {
-            if (tokenResult.error) {
-              this.logger.error(`Error generating token: ${tokenResult.error.message}`);
-              continue;
-            }
-
-            if (tokenResult.result) {
-              tokenFiles.push(tokenResult.result.file);
-              totalTokensUsed += tokenResult.result.tokensUsed;
-            }
-          }
-        }
-      }
-
-      // 10. Gerar theme provider
+      // 9. Gerar theme provider (tokens de design removidos - não são usados)
       this.logger.log('Generating theme provider...');
       try {
         const themePath = getUIPath('theme/theme-provider.tsx');
@@ -332,10 +184,13 @@ export class GenerateUIUseCase {
           if (!validation.isValid) {
             this.logger.error(`Invalid structure for ${savedThemeFile.path}:`, validation.errors);
           }
-          tokenFiles.push(savedThemeFile);
           existingFilePaths.push(themePath);
 
-          this.logger.log(`Theme provider generated (tokens: ${aiResponse.tokensUsed})`);
+          const linesOfCode = aiResponse.content.split('\n').length;
+          this.logger.log(`Theme provider generated: ${aiResponse.tokensUsed} tokens, ${linesOfCode} lines`);
+          if (aiResponse.tokensUsed > 5000) {
+            this.logger.warn(`⚠️  High token usage for ${themePath}: ${aiResponse.tokensUsed} tokens`);
+          }
         }
       } catch (themeError) {
         this.logger.error(`Error generating theme provider: ${themeError.message}`, themeError.stack);
@@ -468,7 +323,14 @@ export class GenerateUIUseCase {
           }
               existingFilePaths.push(primitivePath);
 
-              this.logger.log(`Primitive ${primitive.name} generated (tokens: ${aiResponse.tokensUsed})`);
+              const linesOfCode = aiResponse.content.split('\n').length;
+              this.logger.log(`Primitive ${primitive.name} generated: ${aiResponse.tokensUsed} tokens, ${linesOfCode} lines`);
+              if (aiResponse.tokensUsed > 5000) {
+                this.logger.warn(`⚠️  High token usage for ${primitivePath}: ${aiResponse.tokensUsed} tokens (expected < 2k)`);
+              }
+              if (linesOfCode > 100) {
+                this.logger.warn(`⚠️  File exceeds line limit: ${primitivePath} has ${linesOfCode} lines (expected < 100)`);
+              }
 
               return {
                 name: primitive.name,
@@ -477,7 +339,7 @@ export class GenerateUIUseCase {
               };
             },
             {
-              concurrency: 6, // Reduzido de 10 para primitives
+              concurrency: CONCURRENCY_LIMITS.UI_PRIMITIVES, // Limite controlado
               continueOnError: true,
             },
           );
@@ -660,7 +522,7 @@ export class GenerateUIUseCase {
                 };
               },
               {
-                concurrency: 5,
+                concurrency: CONCURRENCY_LIMITS.UI_COMPONENTS, // Limite controlado
                 continueOnError: true,
               },
             );
@@ -816,7 +678,7 @@ export class GenerateUIUseCase {
               };
             },
             {
-              concurrency: 5,
+              concurrency: CONCURRENCY_LIMITS.UI_COMPONENTS, // Limite controlado
               continueOnError: true,
             },
           );
@@ -895,7 +757,7 @@ export class GenerateUIUseCase {
             };
           },
           {
-            concurrency: 6,
+            concurrency: CONCURRENCY_LIMITS.UI_COMPONENTS, // Limite controlado
             continueOnError: true,
           },
         );
@@ -930,7 +792,6 @@ export class GenerateUIUseCase {
 
       // 17. Atualizar snapshot (v2.3.4)
       const phase4FilesCount =
-        tokenFiles.length +
         generatedPrimitives.reduce((sum, p) => sum + p.files.length, 0) +
         generatedComponents.reduce((sum, c) => sum + c.files.length, 0) +
         generatedLayouts.reduce((sum, l) => sum + l.files.length, 0) +
@@ -942,12 +803,11 @@ export class GenerateUIUseCase {
         '2.3.4',
         fileTree,
         AgentTypeEnum.CODE.toString(),
-        `Design System completo gerado. ${tokenFiles.length} tokens, ${generatedPrimitives.length} primitives, ${generatedComponents.length} components, ${allFiles.length} arquivos totais.`,
+        `Design System completo gerado. ${generatedPrimitives.length} primitives, ${generatedComponents.length} components, ${allFiles.length} arquivos totais.`,
         activeSnapshot.context || {},
         {
           ...(activeSnapshot.agentState || {}),
           phase4Completed: true,
-          phase4TokensCount: tokenFiles.length,
           phase4PrimitivesCount: generatedPrimitives.length,
           phase4ComponentsCount: generatedComponents.length,
           phase4LayoutsCount: generatedLayouts.length,
@@ -985,12 +845,7 @@ export class GenerateUIUseCase {
       return {
         success: true,
         tokens: {
-          files: tokenFiles.map(f => ({
-            id: f.id,
-            path: f.path,
-            size: f.size,
-            linesOfCode: f.linesOfCode,
-          })),
+          files: [], // Tokens removidos - não são mais gerados
         },
         primitives: generatedPrimitives.map(p => ({
           name: p.name,
@@ -1038,7 +893,7 @@ export class GenerateUIUseCase {
           id: project.id,
           progress: project.progress,
         },
-        message: `Design System completo gerado! ${tokenFiles.length} tokens, ${generatedPrimitives.length} primitives, ${generatedComponents.length} components, ${allFiles.length} arquivos totais.`,
+        message: `Design System completo gerado! ${generatedPrimitives.length} primitives, ${generatedComponents.length} components, ${allFiles.length} arquivos totais.`,
       };
     } catch (error) {
       this.logger.error(`Error generating UI/Design System: ${error.message}`, error.stack);
